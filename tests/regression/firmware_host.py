@@ -17,6 +17,7 @@ SOURCES = {
     "vision_attention/test_vision_attention": ["vision_attention/vision_attention.c", "vision_attention/pupil_candidate.c"],
     "face/test_eve_pose": [], "face/test_eve_gaze": [], "face/test_gaze_smoothing": [],
     "bot_audio/test_followup_vad": [],
+    "bot_audio/test_wake_eligible": [], "bot_audio/test_policy_retry": [],
     "bot_audio/test_keyword_boundaries": ["bot_audio/bot_audio_keyword.c", "bot_voice/bot_voice.c"],
     "bot_vision/test_packed_pixels": [], "bot_platform/test_rgb565_frame": [],
     "bot_runtime/test_ambient_light": [], "bot_runtime/test_idle_expression": [],
