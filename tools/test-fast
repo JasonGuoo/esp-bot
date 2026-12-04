@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Edit-loop gate: a thin wrapper over tests/regression/run.py --only.
+
+Default (pre-commit): suite,firmware,config-lock.
+--push (pre-push): adds the server step (cargo test --lib, multi-minute) and
+runs tools/preflight as ADVISORY. On this Mac the model keys live only in the
+App session, which preflight cannot see, so a preflight failure is printed but
+does not fail the push unless --strict-preflight is given.
+--with-core adds the vendored core's tests in push mode.
+
+Exit codes follow run.py: 0 every selected step passed, 1 a step failed,
+2 incomplete (step not run). This is not the full gate; that remains
+tools/check-functional-regression.sh.
+"""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_STEPS = ["suite", "firmware", "config-lock"]
+PUSH_STEPS = ["server"]
+CORE_STEPS = ["core"]
+
+
+def build_plan(args):
+    steps = list(DEFAULT_STEPS)
+    if args.push:
+        steps += PUSH_STEPS
+        if args.with_core:
+            steps += CORE_STEPS
+    cmd = [sys.executable, str(args.run_py), "--only", ",".join(steps), "--subset-ok"]
+    if args.report_dir:
+        cmd += ["--report-dir", str(args.report_dir)]
+    return steps, cmd
+
+
+def finish(mode, code, started):
+    status = {0: "passed", 1: "failed"}.get(code, "incomplete")
+    print(f"test-fast: {mode} {status} in {time.monotonic() - started:.0f}s", flush=True)
+    return code
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--push", action="store_true", help="add the server subset and advisory preflight")
+    parser.add_argument("--with-core", action="store_true", help="with --push, also run the vendored core tests")
+    parser.add_argument("--strict-preflight", action="store_true", help="with --push, a preflight failure blocks")
+    parser.add_argument("--report-dir", type=Path, help="new directory for the run.py report")
+    parser.add_argument("--run-py", type=Path, default=ROOT / "tests/regression/run.py", help=argparse.SUPPRESS)
+    parser.add_argument("--preflight", type=Path, default=ROOT / "tools/preflight", help=argparse.SUPPRESS)
+    parser.add_argument("--dry-run", action="store_true", help="print the commands and exit 0")
+    args = parser.parse_args(argv)
+    if (args.with_core or args.strict_preflight) and not args.push:
+        parser.error("--with-core and --strict-preflight need --push")
+    mode = "push" if args.push else "default"
+    steps, cmd = build_plan(args)
+    preflight = [sys.executable, str(args.preflight)]
+    if args.dry_run:
+        print(" ".join(cmd))
+        if args.push:
+            print(" ".join(preflight))
+        return 0
+    os.environ.setdefault("DEVELOPER_DIR", "/Library/Developer/CommandLineTools")
+    started = time.monotonic()
+    code = subprocess.call(cmd, cwd=ROOT)
+    if args.push:
+        print("test-fast: preflight (advisory unless --strict-preflight)", flush=True)
+        pre = subprocess.call(preflight, cwd=ROOT)
+        if pre != 0:
+            if args.strict_preflight:
+                print(f"test-fast: preflight exited {pre}; blocking (--strict-preflight)", flush=True)
+                code = code or 1
+            else:
+                print(f"test-fast: preflight exited {pre}; advisory, not blocking", flush=True)
+    return finish(mode, code, started)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

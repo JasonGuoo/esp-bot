@@ -235,6 +235,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list", action="store_true", help="list scenarios without running commands")
     parser.add_argument("--only", help="comma-separated steps for iteration; a subset is never a full pass")
+    parser.add_argument("--subset-ok", action="store_true", help="with --only, exit 0 when every selected step passed (default: a subset exits 2)")
     parser.add_argument("--report-dir", type=Path, help="new directory for private logs and JSON/Markdown report")
     parser.add_argument("--model-python", default=os.environ.get("ESPBOT_MODEL_PYTHON", str(Path.home() / "Xiaodai_Server/engines/model-python/bin/python")))
     args = parser.parse_args()
@@ -279,7 +280,11 @@ def main():
         if result.get("reason") == "interrupted":
             break
     code = exit_code(report["steps"], report["scenarios"])
-    if len(report["steps"]) != len(all_steps) and code == 0:
+    if args.subset_ok and code == 2 and all(r["status"] == "passed" for r in report["steps"]) \
+            and not any(r["status"] == "failed" for r in report["scenarios"]):
+        # Scenarios whose evidence lives in unselected steps stay not_run.
+        code = 0
+    if len(report["steps"]) != len(all_steps) and code == 0 and not args.subset_ok:
         code = 2
     report["local_status"] = {0: "passed", 1: "failed", 2: "not_run"}[code]
     report["finished_utc"] = datetime.now(timezone.utc).isoformat()

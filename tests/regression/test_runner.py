@@ -12,6 +12,7 @@ import config_lock
 import run as gate
 from children.review import review
 from test_preflight import PreflightTests  # noqa: F401  (collected by the suite step)
+from test_test_fast import TestFastTests  # noqa: F401  (collected by the suite step)
 
 
 class RunnerTests(unittest.TestCase):

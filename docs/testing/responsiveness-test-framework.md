@@ -1,8 +1,10 @@
 # 小呆 responsiveness test framework: design
 
-Status: proposal (Dec 2026)
+Status: Phase 1 implemented (Dec 2026); later phases remain proposal
 
-Status: design only, no code changed. Written against `24d1fe5`. This checkout of `main` is clean, so a reported Mac working tree of about 39 uncommitted paths (`bot_audio.c`, `bot_runtime.c`, `app_main.c`, `simulator.c`, `simulator_test.rs` and more) was not rechecked here. `automatic_followup` and `require_onset_energy` are absent on this `main`; line numbers and defaults on a dirty Mac tree may differ. Re-verify every file:line before implementing. Nothing was built or run: the host runners need the Mac IDF checkout (`firmware/.toolchains`), which a fresh clone doesn't have.
+**Phase 1 status.** Landed: Kconfig/`sdkconfig.defaults` config lock with golden file and `budgets.json`; wake-eligibility and policy-retry helpers registered in `firmware_host.py`; simulator `wake`, `playback-done` and `expect` plus three scenarios (`answer-then-listen`, `stop`, `re-wake while thinking`); `tools/preflight`; `tools/test-fast` (default `suite,firmware,config-lock`; `--push` adds `server` and an advisory preflight) with `tools/install-hooks` and `tools/githooks` (`pre-commit`, `pre-push`, advisory `commit-msg`). `run.py --subset-ok` lets a fully passing subset exit 0. Known gaps: the policy retry has no bounded backoff (the current rule is encoded as is); Phase 1b (Linux port) is not done; a simulator `wake` never exercises `bot_audio` tail, debounce or the AFE fence.
+
+Original design notes (pre-implementation): design only, no code changed. Written against `24d1fe5`. This checkout of `main` is clean, so a reported Mac working tree of about 39 uncommitted paths (`bot_audio.c`, `bot_runtime.c`, `app_main.c`, `simulator.c`, `simulator_test.rs` and more) was not rechecked here. `automatic_followup` and `require_onset_energy` are absent on this `main`; line numbers and defaults on a dirty Mac tree may differ. Re-verify every file:line before implementing. Nothing was built or run: the host runners need the Mac IDF checkout (`firmware/.toolchains`), which a fresh clone doesn't have.
 
 ## 1. Where we are
 
