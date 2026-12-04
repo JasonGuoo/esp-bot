@@ -73,6 +73,18 @@ def main():
         call([C / "bot_runtime/tests/run-host-macos.sh", option])
         print(f"REGRESSION_CASE bot_runtime/{name} passed", flush=True)
 
+    simulator = [C / "bot_runtime/tests/run-host-macos.sh", "simulator"]
+    for script in sorted((ROOT / "tests/contract/scenarios").glob("*.sim")):
+        with script.open() as stdin:
+            subprocess.run([str(a) for a in simulator], cwd=ROOT, stdin=stdin, stdout=subprocess.DEVNULL, check=True)
+        print(f"REGRESSION_CASE fw-scenario/{script.stem} passed", flush=True)
+    # The harness must fail loudly when an expectation is not met.
+    wrong = subprocess.run([str(a) for a in simulator], cwd=ROOT, input="state\nexpect conversation=speaking within 60\n",
+                           text=True, capture_output=True)
+    if wrong.returncode != 1 or "FAIL expect conversation=speaking" not in wrong.stderr:
+        raise SystemExit("simulator expect did not fail on a mismatch")
+    print("REGRESSION_CASE fw-scenario/expect-mismatch-fails passed", flush=True)
+
 
 if __name__ == "__main__":
     main()

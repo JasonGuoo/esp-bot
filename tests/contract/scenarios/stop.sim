@@ -1,0 +1,12 @@
+# Local stop while the answer is playing ends the session: idle, no follow-up, no uplink.
+audio-ready
+link
+wake
+onset
+end
+submit
+thinking
+playback-start 7
+expect conversation=speaking within 100
+stop
+expect conversation=none followup=false uplink=false within 100

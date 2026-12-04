@@ -12,6 +12,9 @@
 | BOT-04 / firmware/macOS | 近脸、安静房间、夜间反复唤醒；空闲表情切换 | 反馈符合场景且不连续重复；会话表情优先于被动反应 | automated |
 | BOT-05 / firmware | 在设置页调音量后立即关闭；试听中停止；断网执行本地命令 | 最后编辑保留；试听不取得麦克风许可，停止撤销旧播放 | automated |
 | BOT-06 / macOS/firmware | 远程音量命令、无效报告、设置页争用和重连 | 等待真实设备确认；不覆盖正在编辑的设置，不在重连后重放命令 | automated |
+| FWS-01 / firmware | 唤醒并提问，回答播完后不再唤醒（板级默认配置） | 回到 waiting 且 followup 已就绪，仍是同一会话；默认值被改动时此用例失败 | automated |
+| FWS-02 / firmware | 回答播放中本地停止 | 立即回到 idle，不保留 followup，也不允许上行音频 | automated |
+| FWS-03 / firmware | 思考中再次说完整唤醒词（已过唤醒去抖） | 放弃本次等待，300 ms 内以新一轮重新进入 listening | automated |
 
 ## 采集、回答与对话连续性
 
@@ -201,6 +204,9 @@
 - **BOT-04**：`firmware:bot_responses/test_selection`；`firmware:bot_runtime/test_idle_expression`；`server:brain::acks::tests::acks_vary_by_context_and_never_repeat_back_to_back`
 - **BOT-05**：`firmware:bot_runtime/test_runtime_near_face`；`tla:protocol/TurnPlayback`
 - **BOT-06**：`server:brain::device_volume::tests::requires_device_confirmation_and_never_replays_after_reconnect`；`server:brain::device_volume::tests::refuses_local_settings_and_rejects_invalid_reports`；`firmware:bot_runtime/test_runtime_near_face`
+- **FWS-01**：`firmware:fw-scenario/answer-then-listen`；`firmware:fw-scenario/expect-mismatch-fails`
+- **FWS-02**：`firmware:fw-scenario/stop`
+- **FWS-03**：`firmware:fw-scenario/rewake-while-thinking`
 - **VOI-01**：`server:brain::media::tests::a_pause_before_the_last_frame_keeps_the_full_resumed_utterance`；`server:brain::media::tests::resumed_pcm_retires_the_exact_pause_candidate`；`tla:protocol/UtteranceCommit`
 - **VOI-02**：`server:brain::gateway::tests::ordered_wss_commit_requires_exact_declared_frames`；`server:brain::gateway::tests::a_pending_commit_cannot_be_replaced_and_disconnect_settles_it`；`tla:macos/DeferredGateway`
 - **VOI-03**：`server:brain::gateway::tests::consecutive_empty_input_ends_after_one_retry_but_other_failures_reset_it`；`server:brain::orchestration::tests::punctuation_only_asr_is_not_a_user_utterance`；`firmware:bot_audio/test_followup_vad`

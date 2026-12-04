@@ -120,6 +120,55 @@
     "twins": []
   },
   {
+    "id": "FWS-01",
+    "area": "待机、唤醒与本地控制",
+    "scenario": "唤醒并提问，回答播完后不再唤醒（板级默认配置）",
+    "expected": "回到 waiting 且 followup 已就绪，仍是同一会话；默认值被改动时此用例失败",
+    "owner": "firmware",
+    "mode": "automated",
+    "evidence": [
+      [
+        "firmware",
+        "fw-scenario/answer-then-listen"
+      ],
+      [
+        "firmware",
+        "fw-scenario/expect-mismatch-fails"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "FWS-02",
+    "area": "待机、唤醒与本地控制",
+    "scenario": "回答播放中本地停止",
+    "expected": "立即回到 idle，不保留 followup，也不允许上行音频",
+    "owner": "firmware",
+    "mode": "automated",
+    "evidence": [
+      [
+        "firmware",
+        "fw-scenario/stop"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "FWS-03",
+    "area": "待机、唤醒与本地控制",
+    "scenario": "思考中再次说完整唤醒词（已过唤醒去抖）",
+    "expected": "放弃本次等待，300 ms 内以新一轮重新进入 listening",
+    "owner": "firmware",
+    "mode": "automated",
+    "evidence": [
+      [
+        "firmware",
+        "fw-scenario/rewake-while-thinking"
+      ]
+    ],
+    "twins": []
+  },
+  {
     "id": "VOI-01",
     "area": "采集、回答与对话连续性",
     "scenario": "请告诉我……树叶为什么是绿色的，停顿后继续",
