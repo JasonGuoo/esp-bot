@@ -15,7 +15,8 @@
 | 组 | 实际执行 | 边界 |
 | --- | --- | --- |
 | suite | 测试运行器自身的失败、超时、子进程回收、缺环境、空用例和证据映射回归 | 不允许命令 exit 0 但没有用例就通过 |
-| firmware | 全部 17 个固件 C 测试程序，Mac Clang + ASan/UBSan；runtime 复用现有 runner | 真实 IDF/ESP-SR 头文件与正式实现；总线/解码器为测试替身，无声学推理 |
+| firmware | 全部 18 个固件 C 测试程序（含 `bot_runtime/test_board_config`：生产板配置对照 `tests/contract/board_config.golden.json`，及音频 session 选项状态表），Mac Clang + ASan/UBSan；runtime 复用现有 runner | 真实 IDF/ESP-SR 头文件与正式实现；总线/解码器为测试替身，无声学推理 |
+| config-lock | `tests/regression/config_lock.py`：Kconfig 默认值、`firmware/sdkconfig.defaults` 与 `tests/contract/budgets.json` 逐项比对；存在 `firmware/build/config/sdkconfig.h` 时再交叉核对 | 只读被跟踪文件和已生成的头文件，不读 `firmware/sdkconfig`；默认值变更必须同步修改 budgets.json |
 | server | `cargo test --offline --locked --lib` 全部 bot-server 单测和回环集成 | 临时 SQLite、真实 TLS/TCP、故障注入、模型替身；不调用真实云模型 |
 | core | vendored xiaodai-core 的全部 Rust 单测、HTTP/RPC 替身集成 | 构建产物统一放 bot-server target，不污染 vendored 源码 |
 | python | 系统 TTS 实际合成、重采样、实际 Pillow 渲染/数值验证、媒体准入、实际 worker JSONL 子进程，以及临时 SQLite / venv 的数据目录迁移 | 使用已安装的本机 model Python；不安装/下载模型，不开麦克风 |

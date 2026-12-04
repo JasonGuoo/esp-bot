@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 
+import config_lock
 import run as gate
 from children.review import review
 
@@ -141,6 +142,24 @@ class RunnerTests(unittest.TestCase):
             bad.write_text(json.dumps([rows[0], rows[0]]))
             with self.assertRaises(ValueError):
                 gate.catalogue(bad)
+
+    def test_config_lock_flags_each_drifted_default(self):
+        self.assertEqual({k: v for k, v in config_lock.check().items() if v}, {})
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("tests/contract/budgets.json", "firmware/sdkconfig.defaults", "firmware/components/bot_audio/Kconfig",
+                         "firmware/components/bot_runtime/Kconfig", "firmware/main/Kconfig.projbuild"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text((gate.ROOT / name).read_text())
+            self.assertEqual({k: v for k, v in config_lock.check(root).items() if v}, {})
+            audio = root / "firmware/components/bot_audio/Kconfig"
+            audio.write_text(audio.read_text().replace("default 800\n    help\n        Until", "default 900\n    help\n        Until", 1))
+            self.assertTrue(any("BOT_AUDIO_PLAYBACK_TAIL_MS" in e for e in config_lock.check(root)["kconfig-defaults"]))
+            pins = root / "firmware/sdkconfig.defaults"
+            pins.write_text(pins.read_text() + "CONFIG_BOT_AUDIO_WAKE_DEBOUNCE_MS=1000\nCONFIG_BOT_AUDIO_MULTINET_WINDOW_MS=2000\n")
+            errors = config_lock.check(root)["sdkconfig-defaults"]
+            self.assertEqual(len(errors), 2)
+            self.assertEqual(config_lock.main(["--root", str(root)]), 1)
 
 
 if __name__ == "__main__":

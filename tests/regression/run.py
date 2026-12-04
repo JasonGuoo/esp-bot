@@ -32,6 +32,7 @@ def steps(python):
     return [
         dict(id="suite", argv=[sys.executable, "-m", "unittest", "discover", "-s", "tests/regression", "-p", "test_runner.py", "-v"], timeout=60, kind="unittest"),
         dict(id="firmware", argv=[sys.executable, "tests/regression/firmware_host.py"], timeout=180, kind="cases"),
+        dict(id="config-lock", argv=[sys.executable, "tests/regression/config_lock.py"], timeout=30, kind="cases", allowed_skips=["config-lock/sdkconfig-h"]),
         dict(id="server", argv=[*cargo, SERVER, "--lib", "--", "--test-threads=4"], timeout=600, kind="rust", allowed_skips=[
             "harness::direct::tests::live_direct_endpoints_and_chat_paths", "harness::direct::tests::live_opencode_uses_private_provider_url", "memory::store::background_tests::context_read_cost",
             *["brain::gateway::tests::simulator::child_dialogues::live_" + scene for scene in

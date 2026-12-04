@@ -22,6 +22,9 @@ SOURCES = {
     "bot_runtime/test_ambient_light": [], "bot_runtime/test_idle_expression": [],
     "bot_runtime/test_near_face": [], "bot_runtime/test_passive_cycle": [],
     "bot_responses/test_selection": ["bot_responses/bot_responses.c"],
+    "bot_runtime/test_board_config": [
+        "../main/board_config.c", "bot_audio/bot_audio_config.c", "bot_runtime/bot_runtime.c",
+        "attention_manager/attention_manager.c", "bot_voice/bot_voice.c", "bot_responses/bot_responses.c"],
 }
 
 
@@ -59,7 +62,7 @@ def main():
         for name, dependencies in SOURCES.items():
             component, test = name.split("/")
             sources = [C / component / "tests" / (test + ".c"), *[C / dep for dep in dependencies]]
-            if component == "bot_responses":
+            if "bot_responses/bot_responses.c" in dependencies or component == "bot_responses":
                 sources.append(assembly)
             binary = scratch / test
             call([*flags, *sources, "-o", binary])
