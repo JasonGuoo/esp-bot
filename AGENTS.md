@@ -119,6 +119,7 @@
 - Prioritize modular, reviewable source code and clear integration contracts. Every new feature must include regression cases. If a device, model or toolchain is unavailable, write applicable local regressions, record unavailable checks as not_run, and distinguish those from hardware acceptance; never claim an unavailable environment was exercised.
 - State the verification status precisely in the handoff: distinguish written code from builds, device runs, and camera/motor calibration actually performed. Never call an untested implementation "verified".
 - Reuse the existing local test commands and TLA+ runner. Run the regressions relevant to each new feature or fix in the real local environment; add no CI or unrelated workflow infrastructure.
+- Proposal only, not implemented: [responsiveness test framework](docs/testing/responsiveness-test-framework.md) (Dec 2026).
 - Preserve separation between `vision_attention` (all face tracks and eye estimates), `attention` (selected target + head/eye motion planning), `face` (LVGL expression rendering), and server modules.
 - Hardware target: **ESP32-S31-Korvo-1 V1.1 / ESP32-S31**, not ESP32-S3.
 
