@@ -1,0 +1,18 @@
+# After a played answer the device must listen again, with follow-up armed, on the same session and without a new wake.
+audio-ready
+link
+wake
+expect conversation=listening session_id=1 within 100
+onset
+end
+submit
+expect conversation=submitted within 100
+thinking
+expect conversation=thinking within 100
+playback-start 7
+expect conversation=speaking within 100
+playback-done 7
+expect conversation=waiting followup=true session_id=1 within 400
+# Still listening later; nothing re-woke it.
+tick 3000
+expect conversation=waiting followup=true session_id=1 within 0

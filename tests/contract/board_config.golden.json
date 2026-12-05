@@ -1,0 +1,42 @@
+{
+  "runtime": {
+    "daytime_awake_ms": 1200000,
+    "daytime_drowsy_ms": 60000,
+    "waking_ms": 500,
+    "session_timeout_ms": 60000,
+    "wake_debounce_ms": 1500,
+    "event_max_age_ms": 2000,
+    "command_max_age_ms": 5000,
+    "max_events_per_step": 32,
+    "max_commands_per_step": 8,
+    "proactive_presence_ms": 1500,
+    "proactive_speech_quiet_ms": 5000,
+    "proactive_idle_ms": 60000,
+    "proactive_min_gap_ms": 1200000,
+    "allow_audio_uplink": true,
+    "allow_barge_in": false,
+    "voice_settings": {
+      "volume_percent": 30,
+      "muted": false,
+      "wake_threshold_percent": 80,
+      "night_gain_percent": 30,
+      "spoken_answers": false
+    },
+    "focus": {
+      "observation_max_age_ms": 350,
+      "acquire_dwell_ms": 160,
+      "switch_dwell_ms": 900,
+      "lost_hold_ms": 1800,
+      "min_face_confidence": 0.55,
+      "switch_margin": 0.18
+    }
+  },
+  "audio": {
+    "wake_model_name": "",
+    "model_partition": "model",
+    "output_volume": 30,
+    "microphone_gain_db": 36,
+    "wake_debounce_ms": 2000,
+    "playback_tail_ms": 800
+  }
+}

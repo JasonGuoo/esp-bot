@@ -7,6 +7,7 @@
 #include "bot_audio_afe.h"
 #include "bot_audio_start_buffer.h"
 #include "followup_vad.h"
+#include "wake_policy.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,8 +179,8 @@ static bool running(bot_audio_t *a)
  * buffered speaker audio from becoming eligible just because wall time passed. */
 static bool echo_blocked_locked(const bot_audio_t *a, int64_t now)
 {
-    return a->playback_requested || now < a->echo_tail_until_us ||
-           a->echo_reset_pending || a->echo_discard_frames != 0;
+    return bot_audio_echo_reject_reason(a->playback_requested, now, a->echo_tail_until_us,
+                                        a->echo_reset_pending, a->echo_discard_frames) != BOT_AUDIO_WAKE_ELIGIBLE;
 }
 
 static void reconcile_speech_permission(bot_audio_t *a)
@@ -972,8 +973,8 @@ static bool fetch_frame(bot_audio_t *a)
     /* A graph change is serialized here, after the new token's RX/AFE fence.
      * Invalid model updates are not retried on every PCM frame. A later policy
      * revision/session or explicit bounded recovery can retry. */
-    if (a->afe.keyword.data && (a->keyword_policy_epoch != detection_gate ||
-        a->keyword_policy_commands != command_mode)) {
+    if (bot_audio_policy_retry_due(a->afe.keyword.data != NULL, a->keyword_policy_epoch, detection_gate,
+                                   (int)a->keyword_policy_commands, (int)command_mode)) {
         esp_err_t policy_error = bot_audio_keyword_set_policy(&a->afe.keyword, command_mode, threshold);
         a->keyword_policy_epoch = detection_gate;
         a->keyword_policy_commands = command_mode;
@@ -1024,9 +1025,15 @@ static bool fetch_frame(bot_audio_t *a)
         ((command_mode == BOT_KEYWORD_COMMANDS && vad_allowed && a->session_options.local_commands) ||
          (a->session_options.stop_only && (command_mode == BOT_KEYWORD_STOP_ONLY || command_mode == BOT_KEYWORD_WAIT_CONTROLS) &&
           (detected == BOT_VOICE_COMMAND_STOP || (detected == BOT_VOICE_COMMAND_SUPPLEMENT && a->session_options.allow_wait_supplement))));
-    bool wake_allowed = wake && a->run && a->capture_good &&
-        a->status.wake_status == BOT_AUDIO_WAKE_READY && detection_gate == a->gate_epoch && !echo_block &&
-        (!a->last_wake_us || now - a->last_wake_us >= (int64_t)a->config.wake_debounce_ms * 1000);
+    const bot_audio_wake_inputs_t wake_inputs = {
+        .now_us = now, .echo_tail_until_us = a->echo_tail_until_us, .last_wake_us = a->last_wake_us,
+        .wake_debounce_ms = a->config.wake_debounce_ms, .echo_discard_frames = a->echo_discard_frames,
+        .detection_gate_epoch = detection_gate, .current_gate_epoch = a->gate_epoch,
+        .run = a->run, .capture_good = a->capture_good,
+        .wake_ready = a->status.wake_status == BOT_AUDIO_WAKE_READY,
+        .playback_requested = a->playback_requested, .echo_reset_pending = a->echo_reset_pending,
+    };
+    bool wake_allowed = wake && bot_audio_wake_eligible(&wake_inputs) == BOT_AUDIO_WAKE_ELIGIBLE;
     if (wake_allowed) {
         a->last_wake_us = now;
         a->status.wake_detections++;
@@ -1274,18 +1281,6 @@ static void playback_worker(void *context)
     (void)gpio_set_level(BSP_POWER_AMP_IO, 0);
     xEventGroupSetBits(a->exits, PLAYBACK_EXIT);
     vTaskDelete(NULL);
-}
-
-bot_audio_config_t bot_audio_default_config(void)
-{
-    return (bot_audio_config_t){
-        .wake_model_name = CONFIG_BOT_AUDIO_WAKE_MODEL_NAME,
-        .model_partition = CONFIG_BOT_AUDIO_MODEL_PARTITION,
-        .output_volume = CONFIG_BOT_AUDIO_OUTPUT_VOLUME,
-        .microphone_gain_db = CONFIG_BOT_AUDIO_MIC_GAIN_DB,
-        .wake_debounce_ms = CONFIG_BOT_AUDIO_WAKE_DEBOUNCE_MS,
-        .playback_tail_ms = CONFIG_BOT_AUDIO_PLAYBACK_TAIL_MS,
-    };
 }
 
 esp_err_t bot_audio_create(const bot_audio_config_t *config, bot_audio_t **out)

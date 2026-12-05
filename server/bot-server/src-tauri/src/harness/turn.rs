@@ -688,6 +688,22 @@ mod tests {
         drop(harness);let _=std::fs::remove_dir_all(root);
     }
 
+    #[tokio::test]
+    async fn managed_route_without_credential_env_is_skipped() {
+        let root=std::env::temp_dir().join(format!("xiaodai-route-credentials-{}",Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config=super::super::HarnessConfig::default();config.routes.truncate(2);
+        for route in &mut config.routes {route.enabled=true;}
+        let (first,second)=(config.routes[0].clone(),config.routes[1].clone());
+        let harness=Harness::new(config,root.join("harness"),root.clone(),Arc::new(|_|{}),Arc::new(super::super::secrets::SessionKeys::default())).unwrap();
+        assert!(harness.available_routes().unwrap_err().starts_with("all_routes_unavailable"));
+        harness.credential_envs.write().unwrap().insert(second.api_key_env.clone().unwrap());
+        let ids:Vec<_>=harness.available_routes().unwrap().into_iter().map(|route|route.id).collect();
+        assert_eq!(ids,vec![second.id.clone()]);
+        assert_ne!(first.id,second.id);
+        drop(harness);let _=std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn native_review_requires_a_matching_bounded_call() {
         let read = json!({"resources":["/tmp/test.txt"]});

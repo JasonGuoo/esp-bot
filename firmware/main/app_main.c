@@ -19,6 +19,7 @@
 #include "attention.h"
 #include "idle_attention.h"
 #include "bot_audio.h"
+#include "board_config.h"
 #include "bot_debug.h"
 #include "bot_bus.h"
 #include "bot_platform.h"
@@ -557,31 +558,22 @@ static bool set_voice_theme(void *context, const char *theme) {
 static void apply_audio_session(app_t *app, const bot_runtime_snapshot_t *state) {
     if (!app->audio) return;
     bot_audio_token_t token = audio_token(state->token);
-    const bool listening = state->conversation == BOT_CONVERSATION_LISTENING ||
-                           state->conversation == BOT_CONVERSATION_WAITING;
-    const bool mac_session_possible = state->link_connected && state->link_authenticated && state->link_encrypted;
-    const bot_audio_session_options_t options = {
-        /* After VAD release, drain the existing network queue and retain a
-         * bounded same-token onset locally if speech resumes before commit. */
-        .deliver_pcm = listening && state->utterance_active && state->audio_uplink_permitted && brain_secure_uplink(&state->token),
-        /* No pending network utterance exists when the Mac is offline. Keep
-         * local commands enabled without an irrelevant 800 ms overflow limit. */
-        .retain_start = listening && state->audio_session_requested && mac_session_possible,
-        .waiting_for_followup = state->followup_armed,
-        .local_commands = listening && state->audio_session_requested,
-        .allow_wait_supplement = brain_secure_live_turns() &&
-            (state->conversation == BOT_CONVERSATION_SUBMITTED || state->conversation == BOT_CONVERSATION_THINKING),
-        .stop_only = state->audio_session_requested && !state->playback_id &&
-            (state->conversation == BOT_CONVERSATION_SUBMITTED || state->conversation == BOT_CONVERSATION_THINKING),
+    const bot_audio_session_state_t input = {
+        .conversation = state->conversation,
+        .utterance_active = state->utterance_active,
+        .audio_uplink_permitted = state->audio_uplink_permitted,
+        .brain_uplink = brain_secure_uplink(&state->token),
+        .link_connected = state->link_connected,
+        .link_authenticated = state->link_authenticated,
+        .link_encrypted = state->link_encrypted,
+        .audio_session_requested = state->audio_session_requested,
+        .followup_armed = state->followup_armed,
+        .playback_id = state->playback_id,
+        .live_turns = brain_secure_live_turns(),
+        .proactive_active = state->proactive_active,
     };
-    /* An unprompted line (§12.2) gets a speaker-only lease: same token for
-     * playback, but retain_start/deliver_pcm/local_commands all false, so
-     * bot_audio runs no session capture, VAD or PCM delivery for it. */
-    static const bot_audio_session_options_t speaker_only = {0};
-    const bool proactive = state->proactive_active && !state->audio_session_requested;
-    const bool open = state->audio_session_requested || proactive;
-    (void)bot_audio_set_session_ex(app->audio, open ? &token : NULL,
-                                   open ? (proactive ? &speaker_only : &options) : NULL);
+    const bot_audio_session_plan_t plan = bot_audio_session_options_from_state(&input);
+    (void)bot_audio_set_session_ex(app->audio, plan.open ? &token : NULL, plan.open ? &plan.options : NULL);
 }
 static void apply_state(void *context, const bot_runtime_snapshot_t *state) {
     app_t *app = context;
@@ -1228,12 +1220,8 @@ void app_main(void) {
         bot_platform_on_dark_touch(app->platform, touch_wake, app);
         bot_platform_display_unlock();
     }
-    config.allow_audio_uplink = true; /* runtime still requires authenticated WSS and explicit activation */
-#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
-    config.allow_barge_in = true; /* audio owner still requires live hardware reference gates */
-#else
-    config.allow_barge_in = false;
-#endif
+    const bot_board_config_t board = bot_board_config(&config.voice_settings);
+    config = board.runtime;
     bot_runtime_ops_t ops = { .apply_state = apply_state, .stop_output = stop_output,
         .cancel_remote = cancel_remote, .command_result = command_result,
         .now_ms = runtime_now_ms, .play_wake_response = play_wake_response,
@@ -1243,8 +1231,7 @@ void app_main(void) {
     bot_runtime_get_snapshot(app->runtime, &app->desired);
     setenv("TZ", CONFIG_ESPBOT_TIMEZONE, 1);
     tzset();
-    bot_audio_config_t audio_cfg = bot_audio_default_config();
-    audio_cfg.output_volume = config.voice_settings.muted ? 0 : config.voice_settings.volume_percent;
+    bot_audio_config_t audio_cfg = board.audio;
     audio_cfg.on_event = audio_event; audio_cfg.on_pcm = audio_pcm; audio_cfg.context = app;
     esp_err_t err = bot_audio_create(&audio_cfg, &app->audio);
     if (err == ESP_OK) err = bot_audio_set_controls(app->audio, &config.voice_settings);

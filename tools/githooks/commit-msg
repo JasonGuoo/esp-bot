@@ -1,0 +1,7 @@
+#!/bin/sh
+# Advisory only: never blocks.
+. "$(dirname "$0")/_common.sh"
+if ! grep -q '\[skip ci\]' "$1" 2>/dev/null; then
+    echo "esp-bot commit-msg: advisory: message has no [skip ci] trailer (not blocking)" >&2
+fi
+exit 0

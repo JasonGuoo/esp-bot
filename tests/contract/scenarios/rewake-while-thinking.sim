@@ -1,0 +1,12 @@
+# A second wake (outside the 1500 ms wake debounce) while thinking cancels the wait and starts a fresh listening turn.
+audio-ready
+link
+wake
+onset
+end
+submit
+thinking
+expect conversation=thinking session_id=1 turn_id=1 within 100
+tick 2000
+wake
+expect conversation=listening session_id=1 turn_id=2 within 300

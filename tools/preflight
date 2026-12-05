@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Offline readiness preflight for the Mac bot-server. Read-only; prints no secrets.
+
+One line per check: `PREFLIGHT <check> ok|fail|unknown <reason>`.
+Exit 0: every required check ok. 1: a required check failed. 2: a required
+check could not be determined. Only env var NAMES and presence are reported.
+Model keys held in the running App's session are not visible here, so a route
+is judged by the process environment (the server's other credential source).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+# Mirror of HarnessConfig::default() routes (harness/config.rs).
+DEFAULT_ROUTES = [
+    {"id": "glm-coding-plan", "enabled": True, "base_url": "https://", "api_key_env": "GLM_CODING_PLAN_API_KEY"},
+    {"id": "deepseek-flash", "enabled": True, "base_url": "https://", "api_key_env": "DEEPSEEK_API_KEY"},
+    {"id": "qwen-coding-plan", "enabled": False, "base_url": "https://", "api_key_env": "QWEN_CODING_PLAN_API_KEY"},
+]
+CHECKS = ("routes", "models", "board", "wake")
+DEFAULT_REQUIRED = ("routes", "board")
+
+
+def load_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8")), None
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, ValueError):
+        return None, "unreadable"
+
+
+def env_present(env, name):
+    return bool(env.get(name))
+
+
+def check_routes(brain, brain_state, env):
+    if brain_state == "unreadable":
+        return "unknown", "brain_config_unreadable"
+    harness = (brain or {}).get("harness") or {}
+    routes = harness.get("routes", DEFAULT_ROUTES)
+    source = "brain.json" if "routes" in harness else "defaults"
+    if not isinstance(routes, list):
+        return "unknown", "routes_malformed"
+    managed = harness.get("mode", "managed") == "managed"
+    usable, skipped, enabled = [], [], 0
+    for route in routes:
+        if not isinstance(route, dict) or not route.get("enabled", True):
+            continue
+        enabled += 1
+        name = route.get("api_key_env")
+        # Same rule as harness/turn.rs available_routes.
+        if managed and route.get("base_url") and name and not env_present(env, name):
+            skipped.append(f"{route.get('id', '?')}(missing {name})")
+        else:
+            usable.append(str(route.get("id", "?")))
+    if usable:
+        return "ok", f"{len(usable)} usable [{','.join(usable)}] skipped={len(skipped)} config={source}"
+    detail = ",".join(skipped) or "no enabled routes"
+    return "fail", f"all_routes_unavailable: {detail}; session keys in the App are not visible offline"
+
+
+def check_models(brain, root):
+    models = (brain or {}).get("models") or {}
+    found, absent = [], []
+    candidates = {
+        "model_dir": models.get("model_dir"),
+        "kokoro": models.get("kokoro_model_dir") or str(root / "engines/kokoro-multi-lang-v1_1"),
+        "memory": str(root / "models/memory-qwen3-4b"),
+    }
+    for label, path in candidates.items():
+        if path and Path(path).is_dir():
+            found.append(label)
+        else:
+            absent.append(label)
+    if not models.get("model_dir"):
+        absent = [a for a in absent if a != "model_dir"]
+        note = " model_dir_not_configured"
+    else:
+        note = ""
+    if found and "model_dir" in found:
+        return "ok", f"present={','.join(found)} absent={','.join(absent) or '-'}"
+    if found:
+        return "unknown", f"present={','.join(found)} absent={','.join(absent) or '-'}{note}; loaded state is runtime-only"
+    return "fail", f"absent={','.join(absent)}{note}"
+
+
+def check_board(root):
+    data, state = load_json(root / "devices.json")
+    if state == "missing":
+        return "fail", "no devices.json: no board has connected"
+    if state == "unreadable" or not isinstance(data, dict) or not isinstance(data.get("devices"), dict):
+        return "unknown", "devices.json_unreadable"
+    approved = [k for k, v in data["devices"].items() if isinstance(v, dict) and v.get("state") == "approved"]
+    pending = sum(1 for v in data["devices"].values() if isinstance(v, dict) and v.get("state") == "pending")
+    if approved:
+        return "ok", f"{len(approved)} approved pending={pending}"
+    return "fail", f"no approved device pending={pending}"
+
+
+def check_wake():
+    return "unknown", "wake readiness is reported by the device at runtime; not determinable offline"
+
+
+def run(args, env):
+    root = Path(args.root).expanduser() if args.root else Path.home() / "Xiaodai_Server"
+    config = Path(args.config).expanduser() if args.config else root / "brain.json"
+    brain, state = load_json(config)
+    results = {
+        "routes": check_routes(brain, state, env),
+        "models": check_models(brain, root),
+        "board": check_board(root),
+        "wake": check_wake(),
+    }
+    required = [c for c in CHECKS if c in args.require.split(",")]
+    for name in CHECKS:
+        status, reason = results[name]
+        print(f"PREFLIGHT {name} {status} {reason}")
+    statuses = [results[c][0] for c in required]
+    return 1 if "fail" in statuses else 2 if "unknown" in statuses else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", help="server data dir (default ~/Xiaodai_Server)")
+    parser.add_argument("--config", help="brain.json path (default <root>/brain.json)")
+    parser.add_argument("--require", default=",".join(DEFAULT_REQUIRED), help="comma list of required checks")
+    args = parser.parse_args(argv)
+    return run(args, os.environ)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

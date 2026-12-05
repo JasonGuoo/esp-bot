@@ -41,6 +41,7 @@ for subdir in esp_common/include esp_system/include esp_hw_support/include/linux
     freertos/FreeRTOS-Kernel/portable/linux/include freertos/FreeRTOS-Kernel/portable/linux/include/freertos; do
     set -- "$@" "-I$idf/$subdir"
 done
+set -- "$@" "-I$firmware_dir/main" "-I$components/bot_audio/include"
 for name in bot_runtime bot_bus bot_voice bot_responses attention_manager vision_attention; do
     set -- "$@" "-I$components/$name/include"
 done
@@ -49,6 +50,7 @@ xcrun clang -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -std=gnu11 -g -O1 
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer "$@" \
     "$components/bot_runtime/tests/$test_source" "$components/bot_runtime/bot_runtime.c" \
     "$components/attention_manager/attention_manager.c" "$components/bot_voice/bot_voice.c" \
-    "$components/bot_responses/bot_responses.c" "$scratch/replies.S" -o "$scratch/runtime"
+    "$components/bot_responses/bot_responses.c" "$firmware_dir/main/board_config.c" \
+    "$components/bot_audio/bot_audio_config.c" "$scratch/replies.S" -o "$scratch/runtime"
 "$scratch/runtime"
 if [ "$test_source" != simulator.c ]; then echo "$test_source passed (ASan and UBSan)."; fi
