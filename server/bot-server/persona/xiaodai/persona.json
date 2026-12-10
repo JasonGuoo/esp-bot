@@ -1,17 +1,19 @@
 {
   "schema": 1,
-  "version": "persona-2026-11-28.2",
+  "version": "persona-2026-12-10.1",
   "blocks": [
     { "id": "identity", "file": "identity.md", "title": "身份" },
     { "id": "style",    "file": "style.md",    "title": "说话方式" },
     { "id": "speech",   "file": "speech.md",   "title": "朗读与屏幕" },
     { "id": "safety",   "file": "safety.md",   "title": "安全" },
     { "id": "names",    "file": "names.md",    "title": "称呼" },
+    { "id": "self",     "file": "self.md",     "title": "关于我自己" },
+    { "id": "humor",    "file": "humor.md",    "title": "幽默与接话" },
     { "id": "examples", "file": "examples.md", "title": "示范对话" }
   ],
   "paths": {
-    "core":    ["identity", "style", "speech", "safety", "names", "examples"],
-    "harness": ["identity", "style", "safety", "names"],
-    "scene":   ["identity", "style", "safety", "names"]
+    "core":    ["identity", "style", "speech", "safety", "names", "self", "humor", "examples"],
+    "harness": ["identity", "style", "safety", "names", "self", "humor"],
+    "scene":   ["identity", "style", "safety", "names", "self", "humor"]
   }
 }

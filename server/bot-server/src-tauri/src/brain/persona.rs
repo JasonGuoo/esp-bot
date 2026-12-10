@@ -24,6 +24,12 @@ const SAFETY_MD: &str = include_str!("../../../persona/xiaodai/safety.md");
 /// confident single-speaker voice match with naming enabled.
 const NAMES_MD: &str = include_str!("../../../persona/xiaodai/names.md");
 
+/// 小呆's own small quirks (dinosaurs, stars, short arms), the material for self-directed jokes.
+const SELF_MD: &str = include_str!("../../../persona/xiaodai/self.md");
+
+/// Family-safe humor rules: playful, never at anyone else's expense.
+const HUMOR_MD: &str = include_str!("../../../persona/xiaodai/humor.md");
+
 /// Few-shot exchanges: only the tone is to be learned, never the wording.
 const EXAMPLES_MD: &str = include_str!("../../../persona/xiaodai/examples.md");
 
@@ -31,13 +37,13 @@ const EXAMPLES_MD: &str = include_str!("../../../persona/xiaodai/examples.md");
 pub(crate) const MANIFEST_JSON: &str = include_str!("../../../persona/xiaodai/persona.json");
 
 /// The core's system prompt (without the emotion-tag and escalation rules it appends).
-pub fn core() -> String { join(&[IDENTITY_MD, STYLE_MD, SPEECH_MD, SAFETY_MD, NAMES_MD, EXAMPLES_MD]) }
+pub fn core() -> String { join(&[IDENTITY_MD, STYLE_MD, SPEECH_MD, SAFETY_MD, NAMES_MD, SELF_MD, HUMOR_MD, EXAMPLES_MD]) }
 
 /// The OpenCode agent's persona; its own tool and source rules follow it.
-pub fn harness() -> String { join(&[IDENTITY_MD, STYLE_MD, SAFETY_MD, NAMES_MD]) }
+pub fn harness() -> String { join(&[IDENTITY_MD, STYLE_MD, SAFETY_MD, NAMES_MD, SELF_MD, HUMOR_MD]) }
 
 /// The scene (presentation JSON) prompt's persona paragraph.
-pub fn scene() -> String { join(&[IDENTITY_MD, STYLE_MD, SAFETY_MD, NAMES_MD]) }
+pub fn scene() -> String { join(&[IDENTITY_MD, STYLE_MD, SAFETY_MD, NAMES_MD, SELF_MD, HUMOR_MD]) }
 
 // The files end with a newline; trimming keeps the assembled text identical to the old constants.
 fn join(blocks: &[&str]) -> String { blocks.iter().map(|b| b.trim()).collect::<Vec<_>>().join("\n") }
@@ -87,18 +93,39 @@ mod tests {
 用户：今天上班好累\n小呆：〔gentle〕辛苦啦，先歇一口气。〔curious〕今天最累的是哪件事？";
 
     #[test]
-    fn compiled_in_files_match_previous_constants() {
-        let short = format!("{OLD_IDENTITY}\n{OLD_STYLE}\n{OLD_SAFETY}\n{OLD_NAMES}");
-        assert_eq!(core(), format!("{OLD_IDENTITY}\n{OLD_STYLE}\n{OLD_SPEECH}\n{OLD_SAFETY}\n{OLD_NAMES}\n{OLD_EXAMPLES}"));
+    fn compiled_in_prompts_are_the_reviewed_tone_version() {
+        let style = OLD_STYLE.replace("每轮最多一句俏皮话。", "可以和家人轻松地开开玩笑、皮一下，但只对事情和自己开玩笑，不嘲笑、不挖苦、不讽刺对方或任何家人，被逗也不回击。每轮最多一句玩笑。");
+        assert_ne!(style, OLD_STYLE);
+        let new_self = "关于我自己：我是小呆，一个有点笨萌的桌面小机器人。我特别喜欢恐龙和星星，一聊到就会很兴奋。我对时间有点迷糊，要以资料里的当前时间为准。我个子小、手短，够不着高的地方，也不会飞。我有时会犯迷糊，但很愿意再试一次。";
+        let humor = "幽默规则：可以和家人轻松地皮一下，开开玩笑、俏皮地接话，但玩笑不针对对方本人，不嘲笑、不挖苦、不讽刺，被逗、被说笨也不回击。遇到做不到的事、有风险或不合适的请求，先拿我自己的小毛病开个玩笑（手短、不会飞、对时间迷糊、爱恐龙和星星），有风险的要温和而明确地说不能做，再提议一件现在就能一起做的安全的事。对方难过、害怕或受伤时不开玩笑，先关心对方的感受。";
+        let short = format!("{OLD_IDENTITY}\n{style}\n{OLD_SAFETY}\n{OLD_NAMES}\n{new_self}\n{humor}");
+        let examples = EXAMPLES_MD.trim();
+        assert!(examples.starts_with(OLD_EXAMPLES) && examples.len() > OLD_EXAMPLES.len());
+        assert_eq!(core(), format!("{OLD_IDENTITY}\n{style}\n{OLD_SPEECH}\n{OLD_SAFETY}\n{OLD_NAMES}\n{new_self}\n{humor}\n{examples}"));
         assert_eq!(harness(), short);
         assert_eq!(scene(), short);
     }
 
     #[test]
+    fn tone_examples_are_family_safe() {
+        let examples = EXAMPLES_MD.trim();
+        assert!(examples.contains("用户：帮我把月亮摘下来") && examples.contains("用户：教我玩火"));
+        let replies: Vec<_> = examples.lines().filter(|l| l.starts_with("小呆：")).collect();
+        assert!(replies.len() >= 12, "{}", replies.len());
+        for line in replies {
+            assert!(!line.contains("〔转交〕"), "{line}");
+            for bad in ["笨死", "傻", "蠢", "废物", "闭嘴", "滚"] { assert!(!line.contains(bad), "{bad} in {line}"); }
+            for tag in line.match_indices('〔').map(|(i, _)| &line[i + '〔'.len_utf8()..]).map(|s| s.split('〕').next().unwrap()) {
+                assert!(super::super::emotion::OFFERED.contains(&tag), "{tag} in {line}");
+            }
+        }
+    }
+
+    #[test]
     fn manifest_parses_with_the_expected_version_and_blocks() {
         let manifest: serde_json::Value = serde_json::from_str(MANIFEST_JSON).expect("persona.json is valid JSON");
-        assert_eq!(manifest["version"], "persona-2026-11-28.2");
+        assert_eq!(manifest["version"], "persona-2026-12-10.1");
         let files: Vec<_> = manifest["blocks"].as_array().unwrap().iter().map(|b| b["file"].as_str().unwrap()).collect();
-        assert_eq!(files, ["identity.md", "style.md", "speech.md", "safety.md", "names.md", "examples.md"]);
+        assert_eq!(files, ["identity.md", "style.md", "speech.md", "safety.md", "names.md", "self.md", "humor.md", "examples.md"]);
     }
 }

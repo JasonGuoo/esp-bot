@@ -1,6 +1,6 @@
 //! Runtime persona loader: validates a persona directory, falls back to the next
 //! source on failure, and keeps the last good snapshot when a reload is invalid.
-use super::{EXAMPLES_MD, IDENTITY_MD, MANIFEST_JSON, NAMES_MD, SAFETY_MD, SPEECH_MD, STYLE_MD};
+use super::{EXAMPLES_MD, HUMOR_MD, IDENTITY_MD, MANIFEST_JSON, NAMES_MD, SAFETY_MD, SELF_MD, SPEECH_MD, STYLE_MD};
 use crate::brain::emotion::OFFERED;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -227,9 +227,9 @@ pub fn load_dir(dir: &Path, source: PersonaSource) -> Result<PersonaSnapshot, Ve
 }
 
 /// Texts compiled into the binary, by file name.
-fn compiled_files() -> [(&'static str, &'static str); 7] {
+fn compiled_files() -> [(&'static str, &'static str); 9] {
     [(MANIFEST_FILE, MANIFEST_JSON), ("identity.md", IDENTITY_MD), ("style.md", STYLE_MD), ("speech.md", SPEECH_MD),
-     ("safety.md", SAFETY_MD), ("names.md", NAMES_MD), ("examples.md", EXAMPLES_MD)]
+     ("safety.md", SAFETY_MD), ("names.md", NAMES_MD), ("self.md", SELF_MD), ("humor.md", HUMOR_MD), ("examples.md", EXAMPLES_MD)]
 }
 
 pub fn compiled_in() -> PersonaSnapshot {
