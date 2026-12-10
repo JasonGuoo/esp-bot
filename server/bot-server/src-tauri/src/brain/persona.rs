@@ -44,13 +44,14 @@ pub fn core() -> String { join(&[IDENTITY_MD, STYLE_MD, SPEECH_MD, SAFETY_MD, NA
 pub fn harness() -> String { join(&[IDENTITY_MD, STYLE_MD, SAFETY_MD, NAMES_MD, SELF_MD, HUMOR_MD]) }
 
 /// The scene (presentation JSON) prompt's persona paragraph.
+#[allow(dead_code)] // turns use the store snapshot; kept for tests and the compiled-in check
 pub fn scene() -> String { join(&[IDENTITY_MD, STYLE_MD, SAFETY_MD, NAMES_MD, SELF_MD, HUMOR_MD]) }
 
 // The files end with a newline; trimming keeps the assembled text identical to the old constants.
 fn join(blocks: &[&str]) -> String { blocks.iter().map(|b| b.trim()).collect::<Vec<_>>().join("\n") }
 
 pub mod store;
-pub use store::{PersonaStore, PersonaSnapshot, PersonaSource, PersonaDirs, PersonaIssue};
+pub use store::{PersonaDirs, PersonaStore};
 
 #[cfg(test)]
 mod tests {
