@@ -1,12 +1,12 @@
 //! The one persona of 小呆, shared by the Xiaodai core, the OpenCode harness agent
-//! and the scene (presentation) prompt. `VERSION` is logged with every turn so a
-//! tone change can be compared (docs/review-ux-2026-11-18.md §4.3).
+//! and the scene (presentation) prompt. The text lives in `server/bot-server/persona/xiaodai/`;
+//! the manifest `version` (plus a content hash) is logged with every turn so a tone change
+//! can be compared (docs/review-ux-2026-11-18.md §4.3). The runtime copy comes from
+//! `store::PersonaStore`; the files are also compiled in as the last-resort fallback.
 //!
 //! Audience (reconciled): 小呆 keeps the whole family company. It never assumes it
 //! is talking to a child, and uses shorter, simpler words only when the dialogue
 //! or a guardian-set age band makes clear that it is.
-
-pub const VERSION: &str = "persona-2026-12-05.1";
 
 /// Who 小呆 is: stable traits with concrete behaviours.
 const IDENTITY_MD: &str = include_str!("../../../persona/xiaodai/identity.md");
@@ -80,7 +80,7 @@ mod tests {
         assert!(tags.len() >= 6);
         assert!(tags.iter().all(|t| super::super::emotion::OFFERED.contains(t)), "{tags:?}");
         assert!(!examples.contains("小呆：好的") && !examples.contains("小呆：当然"));
-        assert!(VERSION.starts_with("persona-"));
+        assert!(store::compiled_in().version.starts_with("persona-"));
     }
 
     const OLD_IDENTITY: &str = "你是桌面陪伴机器人小呆，陪伴整个家庭，大人小孩都会和你说话。性格温和、好奇、有一点笨萌的小幽默。\

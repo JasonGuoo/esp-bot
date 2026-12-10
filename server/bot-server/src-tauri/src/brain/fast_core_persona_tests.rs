@@ -44,3 +44,18 @@ async fn apply_persona_reports_change_once() {
     assert!(!fast.apply_persona("另一个人设").await);
     assert!(fast.core().config().system_prompt.starts_with("另一个人设"));
 }
+
+#[test]
+fn core_config_prompts_start_with_the_persona_so_hot_swap_applies() {
+    // set_persona swaps a prefix; both the HTTP prompt and Luna's instructions
+    // (which append the emotion rule and the Luna tool rules) must start with it.
+    let dir = Dir::new();
+    let fast = fast(&dir);
+    let persona = super::super::persona::core();
+    let config = fast.core().config().clone();
+    assert!(config.system_prompt.starts_with(&persona));
+    assert!(config.codex.instructions.starts_with(&persona));
+    assert!(fast.set_persona("新的人设"));
+    let swapped = fast.core().config().clone();
+    assert!(swapped.codex.instructions.ends_with(config.codex.instructions.strip_prefix(persona.as_str()).unwrap()));
+}
