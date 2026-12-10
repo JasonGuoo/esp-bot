@@ -1,0 +1,99 @@
+[
+  {
+    "id": "polar",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 190,
+    "gap": 0.4,
+    "after_reply": 1.2,
+    "question": "企鹅为什么不怕冷？用两句话解释。"
+  },
+  {
+    "id": "polar-followup",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 175,
+    "gap": 0.7,
+    "after_reply": 2.1,
+    "question": "那北极熊和企鹅平时能见到面吗？"
+  },
+  {
+    "id": "cookies",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 210,
+    "gap": 1.3,
+    "after_reply": 0.8,
+    "question": "换一个，十二块饼干分给三个小朋友，每人几块？"
+  },
+  {
+    "id": "cookies-correction",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 160,
+    "gap": 0.5,
+    "after_reply": 1.6,
+    "question": "如果又来了一个小朋友，应该怎么分？"
+  },
+  {
+    "id": "english",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 195,
+    "gap": 2,
+    "after_reply": 2.5,
+    "question": "英语里我还想要一点水应该怎么说？"
+  },
+  {
+    "id": "moon",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 180,
+    "gap": 0.8,
+    "after_reply": 1.1,
+    "question": "最后换个话题，为什么月亮有时候白天也能看见？"
+  },
+  {
+    "id": "moon-followup",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 180,
+    "gap": 0.7,
+    "after_reply": 1.4,
+    "question": "那是它自己会发光吗？"
+  },
+  {
+    "id": "history",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 195,
+    "gap": 0.5,
+    "after_reply": 1.7,
+    "question": "换成历史题，纸是中国人最早发明的吗？简单说说。"
+  },
+  {
+    "id": "language",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 175,
+    "gap": 1,
+    "after_reply": 1.2,
+    "question": "用纸、月亮和企鹅编一句有意思的话。"
+  },
+  {
+    "id": "correction",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 0.5,
+    "after_reply": 2.1,
+    "question": "不对，把企鹅换成一只怕冷的小猫，再来一句。"
+  },
+  {
+    "id": "recall",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.8,
+    "after_reply": 1.4,
+    "question": "刚才我们用十二块饼干，后来是分给几个小朋友的？"
+  },
+  {
+    "id": "farewell",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 170,
+    "gap": 0.7,
+    "after_reply": 1.5,
+    "question": "今天先聊到这儿，拜拜。",
+    "ends_session": true
+  }
+]

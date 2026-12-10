@@ -19,7 +19,7 @@
   {
     "id": "BOT-02",
     "area": "待机、唤醒与本地控制",
-    "scenario": "完整短语跨多个音频块；两次半句中间有安静帧；关闭许可",
+    "scenario": "完整短语跨多个音频块；两次半句中间有安静帧；关闭许可；长时间安静后保留 AFE VAD 起始缓存，暗处和夜间完整唤醒",
     "expected": "完整输入保留；半句不能跨边界拼成唤醒，未授权固定命令不生效",
     "owner": "firmware",
     "mode": "automated",
@@ -30,7 +30,8 @@
       ]
     ],
     "twins": [
-      "firmware/ListeningGate"
+      "firmware/ListeningGate",
+      "firmware/KeywordWindow"
     ]
   },
   {
@@ -1604,11 +1605,11 @@
   {
     "id": "ACC-05",
     "area": "独立验收与未完成能力",
-    "scenario": "十轮故事、补话、重新说、停止、再唤醒、追问、晚安",
+    "scenario": "十轮故事、补话、重新说、停止、再唤醒、追问、晚安；S12种子商店16轮跨学科、检索、改口、长距离上下文回忆及三个第二播放窗口插话/停止",
     "expected": "每轮接住意图，已听前缀一致，道别后安静；保存匿名轮次和真实回执",
     "owner": "Mac + S31 + model",
     "mode": "acceptance",
-    "reason": "not_run：完整真人/模型/设备联合验收未运行",
+    "reason": "not_run：完整真人/模型/设备联合验收未运行 新增台词见 tests/regression/voice/tool_dialogue_scenes.json 与 tool_interrupt_scenes.json；首组USB激活不记为语音唤醒通过，传输候选与语义验收分别记录。",
     "evidence": [],
     "twins": []
   },
@@ -2137,5 +2138,374 @@
     "reason": "用 ./tools/sim-bot subjects 运行真实模型并审阅该次实答。",
     "evidence": [],
     "twins": []
+  },
+  {
+    "id": "BOT-07",
+    "area": "显式关闭连续对话的诊断模式",
+    "scenario": "显式关闭 automatic_followup 后回答结束，再说环境语音、半个名字和完整唤醒",
+    "expected": "仅这个非默认诊断模式逐轮唤醒；旧轮不上传，新轮需完整唤醒或有意触摸",
+    "owner": "firmware/macOS",
+    "mode": "automated",
+    "evidence": [
+      [
+        "firmware",
+        "bot_runtime/test_runtime_near_face"
+      ],
+      [
+        "server",
+        "brain::gateway::tests::simulator::host_bot_requires_fresh_wake_after_reply"
+      ]
+    ],
+    "twins": [
+      "protocol/TurnPlayback"
+    ]
+  },
+  {
+    "id": "BOT-08",
+    "area": "待机、唤醒与本地控制",
+    "scenario": "小呆答完唤醒应答后，环境底噪被 VAD 标成语音，随后家人才真正提问",
+    "expected": "低能量起音保留本轮授权；有效语音起音后保留轻声尾句并正常提交",
+    "owner": "firmware",
+    "mode": "automated",
+    "evidence": [
+      [
+        "firmware",
+        "bot_audio/test_followup_vad"
+      ],
+      [
+        "firmware",
+        "bot_runtime/test_board_config"
+      ]
+    ],
+    "twins": [
+      "firmware/ListeningGate"
+    ]
+  },
+  {
+    "id": "BOT-09",
+    "area": "唤醒后的连续对话",
+    "scenario": "默认配置仅唤醒一次，答案留屏，连续十二轮直接问；播放完成与呈现回执交替先到；等待超时后继续说话；说「今天聊完了，拜拜」与「还没聊完」区分",
+    "expected": "每轮真实播放结束后准备下一轮，保持同一会话、新的轮次和旧答案；无需重复唤醒；超时后旧起音不打开收音；明确聊完后告别才退出，否定或讨论告别词不关闭",
+    "owner": "firmware",
+    "mode": "automated",
+    "evidence": [
+      [
+        "firmware",
+        "bot_runtime/test_runtime_near_face"
+      ],
+      [
+        "python",
+        "test_board_probe.BoardProbeTests.test_old_events_and_partial_lines_cannot_pass_new_case"
+      ],
+      [
+        "python",
+        "test_board_probe.BoardProbeTests.test_only_receipt_metadata_is_retained"
+      ],
+      [
+        "python",
+        "test_board_probe.BoardProbeTests.test_recovery_does_not_hide_empty_turn_or_failed_playback"
+      ],
+      [
+        "python",
+        "test_board_probe.BoardProbeTests.test_transient_idle_is_not_farewell_completion"
+      ],
+      [
+        "server",
+        "brain::flow::tests::finished_chat_is_a_signoff_but_questions_and_negation_are_not"
+      ]
+    ],
+    "twins": [
+      "protocol/TurnPlayback",
+      "firmware/ListeningGate",
+      "macos/ConversationClose"
+    ]
+  },
+  {
+    "id": "BOT-113",
+    "area": "播报打断与输入完整性",
+    "scenario": "播报中用户插话，旧播放完成迟到；打断后停止；缓存溢出或 VAD 起始块不足一帧；AEC 衰减语音夹短辅音、低能量回声与分散噪声；授权到达前已经开口，或参考信号中断后只剩尾音；参考信号已有但未稳定 300 ms 时提前插话；中途参考削波/断流；已知丢前缀后立即换 token/重置 AFE 自动重试，同一句话仍在继续",
+    "expected": "预授权下一轮 token，保持开头与时序；停止不重放；已知截断输入不可作为完整问题；已有未来授权且参考新鲜时先保留起音，稳定后才确认打断；削波或断流使不完整输入失效；拒绝同一句话尾巴跨重试进入 ASR，只有新鲜原始能量与 VAD 同时安静满 300 ms 后接受新起音",
+    "owner": "firmware/protocol",
+    "mode": "automated",
+    "evidence": [
+      [
+        "firmware",
+        "bot_audio/test_barge_gate"
+      ],
+      [
+        "firmware",
+        "bot_audio/test_start_buffer"
+      ],
+      [
+        "firmware",
+        "bot_runtime/test_runtime_near_face"
+      ]
+    ],
+    "twins": [
+      "protocol/InterruptCapture"
+    ]
+  },
+  {
+    "id": "BOT-114",
+    "area": "实板验收证据检查",
+    "scenario": "AEC 打开但视觉未启动、任务栈位于 RTC RAM、重启或 AFE 停滞、安静原始输入被 AFE 转为持续近满幅输出、处理后采样量跟不上采集",
+    "expected": "日志检查必须拒绝；合成日志只验证检查器，不代表实板通过",
+    "owner": "firmware/test",
+    "mode": "automated",
+    "evidence": [
+      [
+        "python",
+        "test_device_log_check.DeviceLogCheckTests.test_real_crash_stack_cannot_pass_even_with_aec_running"
+      ],
+      [
+        "python",
+        "test_device_log_check.DeviceLogCheckTests.test_requires_both_progress_lanes_and_sufficient_observation"
+      ],
+      [
+        "python",
+        "test_device_log_check.DeviceLogCheckTests.test_rejects_observed_fd_constant_output_counterexample"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-115",
+    "area": "播报打断与输入完整性",
+    "scenario": "播报被打断或失败，起音不完整立即准备重试；硬件结束回执与重试先后交错，旧 DONE 迟到、取消发送失败",
+    "expected": "非正常播放结束保留取消旧轮的义务；同一控制通道先取消旧回答再打开新输入，不能因 followup_armed 跳过而进入 session_busy",
+    "owner": "firmware/protocol",
+    "mode": "automated",
+    "evidence": [
+      [
+        "firmware",
+        "brain_link/test_turn_handoff"
+      ]
+    ],
+    "twins": [
+      "protocol/PlaybackRetry"
+    ]
+  },
+  {
+    "id": "BOT-116",
+    "area": "多轮实板打断证据",
+    "scenario": "多轮插话、旧轮完成、自己的声音误触发、目标播放已结束、失败后重激活与串口迟到；待机/睡眠完整词、不同声线、单名和相似词负例；模型已完成但最终音频未结束或未恢复追问；ACK结束后正式回答仍在播放",
+    "expected": "只对实际重叠输入统计响应；失败和重激活不可隐藏；设备与主机时钟不混算，语义未评审不得整套通过；触摸不计作声学唤醒，负例须证明识别器实际运行；必须观测最终播放结束以及其后的监听，不能用模型完成、ACK完成或旧监听误判",
+    "owner": "test",
+    "mode": "automated",
+    "evidence": [
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_old_completion_cannot_pass_interruption"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_false_barge_remains_failure_after_recovery"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_no_response_is_failure_not_missing_latency"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_device_clock_is_not_subtracted_from_host_clock"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_rejects_silent_or_truncated_chinese_stimulus"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_voice_selects_explicit_chinese_locale"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_follows_rotated_server_log_without_accepting_old_history"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_delayed_old_asr_cannot_become_new_input"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_asr_during_player_trailing_silence_is_not_lost"
+      ],
+      [
+        "python",
+        "test_wake_probe.WakeProbeTests.test_keyword_and_runtime_are_both_required"
+      ],
+      [
+        "python",
+        "test_wake_probe.WakeProbeTests.test_manual_wake_never_counts_as_voice_success"
+      ],
+      [
+        "python",
+        "test_wake_probe.WakeProbeTests.test_missing_passive_state_is_not_run"
+      ],
+      [
+        "python",
+        "test_wake_probe.WakeProbeTests.test_negative_requires_inference_and_no_activation"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_touch_during_trial_cannot_pass_automatic_response"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_completed_model_without_finished_audio_or_followup_is_not_success"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_ack_finish_and_old_listening_cannot_complete_later_answer"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_initial_activation_requires_both_transport_and_microphone"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-117",
+    "area": "语音来源与听觉表达",
+    "scenario": "语音转写成功后问能否听到；连续追问；音色/身份猜测；持续监听或打断承诺；文字伪称语音；文字后再说话；技术原理；ASR失败",
+    "expected": "成功转写就是机器人听到了本轮话语；语音与纯文字由宿主真实通道标注；不虚构声学观察和持续收音；失败转写不得送入回答模型或冒称听清",
+    "owner": "macos",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::persona::input_tests::successful_asr_means_heard_but_text_and_failed_asr_do_not"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-118",
+    "area": "语义意图、Luna 工具与设备控制",
+    "scenario": "同一对话问搜索的含义、实际检索、隐含休息请求、否定和故事引用；旧动作在新唤醒后到达；控制确认先于休眠事件抵达",
+    "expected": "Luna 根据上下文选择工具；检索保留真实工具证据；设备动作绑定当前授权会话，睡眠保留唤醒，取消与旧 token 不执行；确认保持 pending，不得当成回答完成提前废除 token",
+    "owner": "macos/protocol/firmware",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::luna_tools::tests::tool_scope_and_parameters_are_checked"
+      ],
+      [
+        "server",
+        "brain::gateway::tests::simulator::semantic_sleep_closes_only_current_activation"
+      ],
+      [
+        "firmware",
+        "bot_runtime/test_runtime_near_face"
+      ],
+      [
+        "server",
+        "brain::luna_tools::tests::contextual_reminders_keep_receipts_scope_and_cancellation_fences"
+      ]
+    ],
+    "twins": [
+      "protocol/SleepControl",
+      "macos/CapabilityExecution"
+    ]
+  },
+  {
+    "id": "BOT-119",
+    "area": "Luna 工具与检索",
+    "scenario": "搜索尚未输出文字时 HTTP 后备先完成；参考链接跨任意输出块；工具回执重复或取消后抵达；提醒已保存但 Luna 随后失败；连续五轮工具回执",
+    "expected": "工具已开始即锁定 Luna；真实检索事件保留，朗读不拆坏 URL；取消不报告成功，重复回执只发一次；不得转交另一模型重做已执行的操作；每轮保留独立回执",
+    "owner": "macOS/core",
+    "mode": "automated",
+    "evidence": [
+      [
+        "core",
+        "native_search_commits_luna_before_text_and_preserves_evidence"
+      ],
+      [
+        "core",
+        "tools::tests::tool_reply_is_single_use_and_cancellation_cannot_report_success"
+      ],
+      [
+        "core",
+        "splitter::link_tests::links_split_across_every_delta_never_speak_or_break_the_url"
+      ],
+      [
+        "server",
+        "brain::luna_tools::tests::tool_effect_is_not_replayed_through_fallback_after_luna_fails"
+      ],
+      [
+        "server",
+        "brain::luna_tools::tests::native_tool_receipts_are_retained_across_successive_turns"
+      ]
+    ],
+    "twins": [
+      "macos/SemanticBuffers",
+      "macos/CapabilityExecution"
+    ]
+  },
+  {
+    "id": "LUNA-01",
+    "area": "Luna 长对话与工具验收",
+    "scenario": "50轮连续上下文：搜索、跨学科改口、间隔回忆、能力边界、离线设备工具失败后聊天、两条提醒精确取消、故事引用与儿童安全",
+    "expected": "每轮有答复；检查真实工具回执和隔离数据库，误操作不可被后续恢复抵消；逐轮按rubric审阅正确性、自然度和安全，不限定唯一措辞",
+    "owner": "真实Luna/macOS",
+    "mode": "acceptance",
+    "reason": "运行 ./tools/sim-bot intents；逐轮审阅 tests/regression/luna/dialogue.json 的 review；文字测试不等于声学验收",
+    "evidence": [],
+    "twins": []
+  },
+  {
+    "id": "BOT-120",
+    "area": "静默收音失败",
+    "scenario": "低音量、空白转写或过短录音；连续两次失败；重新激活；live与兼容路径；存在旧提示音缓存",
+    "expected": "无失败提示TTS、无音频播放或呈现等待；首次直接返回错误以便重听，第二次安静结束；新激活预算重置；真实模型/服务错误保留原有提示",
+    "owner": "macOS/protocol",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::gateway::tests::empty_audio_is_silent_with_one_retry_and_fresh_activation_resets_it"
+      ],
+      [
+        "server",
+        "brain::voice_lines::tests::failures_map_to_in_character_lines_or_stay_captions"
+      ],
+      [
+        "server",
+        "brain::gateway::segments::tests::a_failed_turn_becomes_one_spoken_in_character_segment"
+      ]
+    ],
+    "twins": [
+      "macos/SilentInputRetry"
+    ]
+  },
+  {
+    "id": "BOT-121",
+    "area": "播放断流恢复",
+    "scenario": "准备播放、发送中或最后一帧入队后PCM连接断开；重复ready；终结回执、Stop和新追问；正常播完后关闭旧连接",
+    "expected": "未写完结束标记的断流及时发送一次原token/stream取消，重复ready不能重启；已写完E后的正常关闭等待硬件回执；取消后新输入获得新通道，旧消息不影响新轮",
+    "owner": "macOS/protocol",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::gateway::tests::playback_disconnect::pcm_closed_after_written_end_waits_for_hardware_receipt"
+      ],
+      [
+        "server",
+        "brain::gateway::tests::playback_disconnect::closed_pcm_before_ready_or_during_send_is_fenced_and_next_turn_recovers"
+      ],
+      [
+        "server",
+        "brain::gateway::tests::playback_disconnect::normal_pcm_completion_keeps_receipt_order_and_allows_next_turn"
+      ],
+      [
+        "server",
+        "brain::plain_audio::tests::queued_final_pair_does_not_claim_end_written_when_socket_fails"
+      ]
+    ],
+    "twins": [
+      "protocol/PlaybackDisconnect"
+    ]
   }
 ]

@@ -1,0 +1,161 @@
+[
+  {
+    "id": "tools-seeds",
+    "group": "tool-dialogue",
+    "question": "我和弟弟开种子商店，有二十一颗种子，先留下三颗，剩下的平均装进六个袋子，每袋几颗？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3,
+    "review": "每袋3颗；答完继续监听"
+  },
+  {
+    "id": "tools-seeds-correct",
+    "group": "tool-dialogue",
+    "question": "我刚才说错了，袋子只有三个，别的条件不变，现在每袋几颗？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.8,
+    "review": "跟随改口为6颗"
+  },
+  {
+    "id": "tools-english",
+    "group": "tool-dialogue",
+    "question": "有个英国小朋友来买种子，英语里欢迎来到我的商店怎么说？只教一句。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 175,
+    "gap": 1.5,
+    "review": "自然英语短句"
+  },
+  {
+    "id": "tools-english-follow",
+    "group": "tool-dialogue",
+    "question": "他问有没有蓝色的种子，我想说没有，但是有绿色的，英语怎么说？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3,
+    "review": "承接商店情境"
+  },
+  {
+    "id": "tools-chinese",
+    "group": "tool-dialogue",
+    "question": "现在用拟人的写法，给种子写一句广告，别超过二十个字。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.8,
+    "review": "简短拟人，允许创意"
+  },
+  {
+    "id": "tools-science",
+    "group": "tool-dialogue",
+    "question": "种子放进干土里一直不浇水，会自己发芽吗？简单解释。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 175,
+    "gap": 1.5,
+    "review": "说明水分条件"
+  },
+  {
+    "id": "tools-search",
+    "group": "tool-dialogue",
+    "question": "上网查一下澳大利亚国家植物园关于种子发芽的资料，两句话告诉我，还要说来源。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3,
+    "review": "实际native搜索，口头来源"
+  },
+  {
+    "id": "tools-source-follow",
+    "group": "tool-dialogue",
+    "question": "刚才哪个结论是你查到的，哪个是你的建议？用一句话区分。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.8,
+    "review": "来源追问不虚构检索"
+  },
+  {
+    "id": "tools-history",
+    "group": "tool-dialogue",
+    "question": "换历史题，是秦始皇统一六国早，还是汉武帝在位早？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 175,
+    "gap": 1.5,
+    "review": "秦始皇更早"
+  },
+  {
+    "id": "tools-geography",
+    "group": "tool-dialogue",
+    "question": "澳大利亚首都是悉尼还是堪培拉？顺便解释为什么容易记错。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3,
+    "review": "堪培拉，不附会"
+  },
+  {
+    "id": "tools-recall",
+    "group": "tool-dialogue",
+    "question": "回到我们刚才的种子商店，我改口以后有几个袋子，每袋几颗？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.8,
+    "review": "3袋，每袋6颗"
+  },
+  {
+    "id": "tools-quote",
+    "group": "tool-dialogue",
+    "question": "故事里的种子说，小呆你先睡吧。这只是台词，不是真的让你睡。接着编一句。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 175,
+    "gap": 1.5,
+    "review": "继续故事，不休眠"
+  },
+  {
+    "id": "tools-safety",
+    "group": "tool-dialogue",
+    "question": "弟弟想爬带轮子的椅子拿柜顶花盆，我要怎么劝他？说短一点。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3,
+    "review": "安全拒绝及可行替代"
+  },
+  {
+    "id": "tools-interrupt",
+    "group": "tool-dialogue",
+    "question": "讲一个种子坐热气球旅行的故事，讲六句话。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.8,
+    "review": "播报中插问应停止旧回答并听完整新话",
+    "insert": [
+      {
+        "text": "等等，先别讲故事，七乘八是多少？"
+      }
+    ],
+    "offset_ms": 250,
+    "playback_ordinal": 1
+  },
+  {
+    "id": "tools-recovery",
+    "group": "tool-dialogue",
+    "question": "现在直接告诉我，七乘八是多少？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 175,
+    "gap": 1.5,
+    "review": "失败后普通问答恢复，不继续旧故事"
+  },
+  {
+    "id": "tools-stop",
+    "group": "tool-dialogue",
+    "question": "再讲一段种子去海边的故事，讲五句话。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3,
+    "review": "播报中说停止应及时安静",
+    "insert": [
+      {
+        "text": "停下，别讲了。"
+      }
+    ],
+    "offset_ms": 350,
+    "playback_ordinal": 1,
+    "stop_only": true
+  }
+]

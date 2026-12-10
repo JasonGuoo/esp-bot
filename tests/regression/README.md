@@ -2,7 +2,7 @@
 
 这是每次新增功能、修复缺陷完成后的**本机自动回归门禁**。先跑改动对应的定向测试，再跑本入口。它复用正式实现、已有 C/Rust 测试和 TLA+ runner，并补充 Python 媒体/工作进程与 TypeScript 控制台用例；不运行 GitHub CI。
 
-[完整场景清单](SCENARIOS.md)按用户情境列出操作、预期、责任端、精确测试名和孪生。当前 109 个场景：78 个可离线自动执行，29 个实物/真实模型验收或尚未完成的能力，2 个明确暂缓项。清单完整列出本轮已知产品范围，**不表示所有功能已实现或所有风险已覆盖**。#38 仍暂缓；#31 和 #36 的剩余流程以 GAP-01～04 明列。
+[完整场景清单](SCENARIOS.md)按用户情境列出操作、预期、责任端、精确测试名和孪生。当前 125 个场景：93 个可离线自动执行，30 个实物/真实模型验收或尚未完成的能力，2 个明确暂缓项。清单完整列出本轮已知产品范围，**不表示所有功能已实现或所有风险已覆盖**。#38 仍暂缓；#31 和 #36 的剩余流程以 GAP-01～04 明列。
 
 ## 每次功能和修复完成后运行
 
@@ -10,18 +10,18 @@
 ./tools/check-functional-regression.sh
 ```
 
-默认执行全部九组检查：
+默认执行全部十组检查：
 
 | 组 | 实际执行 | 边界 |
 | --- | --- | --- |
 | suite | 测试运行器自身的失败、超时、子进程回收、缺环境、空用例和证据映射回归 | 不允许命令 exit 0 但没有用例就通过 |
-| firmware | 全部 18 个固件 C 测试程序（含 `bot_runtime/test_board_config`：生产板配置对照 `tests/contract/board_config.golden.json`，及音频 session 选项状态表），Mac Clang + ASan/UBSan；runtime 复用现有 runner | 真实 IDF/ESP-SR 头文件与正式实现；总线/解码器为测试替身，无声学推理 |
+| firmware | 全部 27 个固件 C 测试程序（含 `bot_runtime/test_board_config`：生产板配置对照 `tests/contract/board_config.golden.json`，及音频 session 选项状态表），Mac Clang + ASan/UBSan；runtime 复用现有 runner | 真实 IDF/ESP-SR 头文件与正式实现；总线/解码器为测试替身，无声学推理 |
 | config-lock | `tests/regression/config_lock.py`：Kconfig 默认值、`firmware/sdkconfig.defaults` 与 `tests/contract/budgets.json` 逐项比对；存在 `firmware/build/config/sdkconfig.h` 时再交叉核对 | 只读被跟踪文件和已生成的头文件，不读 `firmware/sdkconfig`；默认值变更必须同步修改 budgets.json |
 | server | `cargo test --offline --locked --lib` 全部 bot-server 单测和回环集成 | 临时 SQLite、真实 TLS/TCP、故障注入、模型替身；不调用真实云模型 |
 | core | vendored xiaodai-core 的全部 Rust 单测、HTTP/RPC 替身集成 | 构建产物统一放 bot-server target，不污染 vendored 源码 |
 | python | 系统 TTS 实际合成、重采样、实际 Pillow 渲染/数值验证、媒体准入、实际 worker JSONL 子进程，以及临时 SQLite / venv 的数据目录迁移 | 使用已安装的本机 model Python；不安装/下载模型，不开麦克风 |
 | console | Node 原生 test + 当前 TypeScript 编译器加载正式 presenter | 显示回执、未知时长、模型就绪和名字错误；不是 GUI 交互验收 |
-| tla | 所有已登记的 TLC 模型及各自 `checks.sh` 实现回归 | 当前 17 个；模型有有限边界，不替代上面实际代码，更不替代实物 |
+| tla | 所有已登记的 TLC 模型及各自 `checks.sh` 实现回归 | 当前 23 个；模型有有限边界，不替代上面实际代码，更不替代实物 |
 | console-build | 本地 `tsc --noEmit && vite build` | 构建证据独立于功能证据 |
 | idf-build | `./firmware/idf.sh build`，真实项目 ESP-IDF / ESP32-S31 配置 | 只构建，不烧录，不改变 NVS/模型分区 |
 
@@ -41,7 +41,7 @@ TLA 的 `checks.sh` 会复跑它链接的少量 C/Rust 用例，保留原有独�
 
 退出码：`0` = 所有**本机自动组和自动场景**通过；`1` = 失败、证据名称丢失或零用例；`2` = 缺环境、必需测试 skip、只跑子集等未完整运行。报告中 `acceptance/deferred` 始终独立为 `not_run`，不会因退出码 0 变成通过。
 
-现有 Rust 的十二个儿童对话与学科真实模型用例、两个真实供应商检查、`context_read_cost` 基准和 core 文档示例明确排除，报告逐个列名；新增 ignored 用例不在排除名单会阻止门禁通过。Graphiti 的 opt-in 真后端检查不被默认 discovery 自动触发。Python 必需测试被 skip 也会阻止门禁通过。
+现有 Rust 的十二个儿童对话与学科真实模型用例、一个语音来源真实模型用例、一个 Luna 原生工具真实模型用例、两个真实供应商检查、`context_read_cost` 基准和 core 文档示例明确排除，报告逐个列名；新增 ignored 用例不在排除名单会阻止门禁通过。Graphiti 的 opt-in 真后端检查不被默认 discovery 自动触发。Python 必需测试被 skip 也会阻止门禁通过。
 
 迭代时可 `--only server,python,console`，但子集报告不能作为完整门禁证据。查看/更新人类可读场景表：
 
@@ -60,6 +60,8 @@ TLA 的 `checks.sh` 会复跑它链接的少量 C/Rust 用例，保留原有独�
 
 ## 必须独立完成的验收
 
+[真实声音回归执行单](voice/SCENARIOS.md)展开了 ACC-01～08 中的声学、语音交互和听感场景，含逐轮台词、时机、观测点与实板判定。
+
 ACC-01～13 和 GAP-01～04 的操作与预期见[场景表](SCENARIOS.md)。每次只将真正受影响的外部验收执行证据写入新的验收记录；自动报告不接受手填 pass 覆盖。
 
 实板到场后，先核对 ESP32-S31、已运行固件版本、配对 Mac、音量与半双工设置。保持原有 provisioning/模型分区。用官方 Bot Server USB 预览和真实扬声器写入回执验证屏幕/播放；Mac 朗读用于可重复输入，真人输入和主观体验单独记录。
@@ -69,6 +71,8 @@ ACC-01～13 和 GAP-01～04 的操作与预期见[场景表](SCENARIOS.md)。每
 更好听的 TTS 选择纳入 ACC-04：相同中文/中英混读/数字/故事素材，记录冷启动、热启动首音和 RTF，在 Mac 与 S31 分别试听后选默认音色。当前格式测试不会把 Tingting 或 Kokoro 自动判为听感合格。
 
 ## 儿童多轮对话
+
+设备与模拟器默认在已唤醒会话内连续追问，检查相邻轮次与上下文。BOT-09 使用默认配置验证连续十二轮和超时；BOT-07 只验证显式关闭连续对话的非默认诊断模式。
 
 KID-01 在默认回归中重放四个故事的全部 44 轮。正式固件运行时和本地网关逐轮核对回复、会话、显示、追问和任务/提醒副作用。HTTP 替身可以检查实际提示里是否含有前文、是否混入私有资料。
 
@@ -87,3 +91,7 @@ KID-02～05 使用真实 Luna。运行 `./tools/sim-bot children`，每场单独
 `verdicts.json` 增加 `accuracy`，审阅最终显示的事实、推理和关键条件。数学答案按值判定，英语和表达题接受同义且合适的答案。审阅完成后运行 `python3 tests/regression/children/review.py <本次记录目录> subjects`。默认离线门禁通过 EDU-01 重放 88 轮并核对传输、相邻轮次上下文及副作用。
 
 [本次学科验收的 88 轮实答与评语](../../docs/review-subject-dialogues-2026-11-28.md)保存了错误原话与可复现的输入。
+
+## Luna 原生工具与语义控制
+
+`./tools/sim-bot intents` 在隔离家庭里运行 50 回合真实 Luna，包括官方检索、来源追问、引用/否定/假设、上下文休眠、学科连续追问与改口、相隔多轮回忆、两条提醒的精确取消、离线设备工具失败后继续聊天、儿童安全、设备能力与道别。逐轮台词和非唯一答案的审阅标准见 `luna/dialogue.json`；检查回执与真实数据库状态，报告中的语义审阅默认 pending，必须单独审阅。自动检查实际工具事件、动作与无副作用；仍需审阅事实、语气和延迟，不能把工具完成当作答案正确。模拟设备不等于实板，声学唤醒另验。

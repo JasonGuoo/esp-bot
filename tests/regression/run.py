@@ -34,7 +34,7 @@ def steps(python):
         dict(id="firmware", argv=[sys.executable, "tests/regression/firmware_host.py"], timeout=180, kind="cases"),
         dict(id="config-lock", argv=[sys.executable, "tests/regression/config_lock.py"], timeout=30, kind="cases", allowed_skips=["config-lock/sdkconfig-h"]),
         dict(id="server", argv=[*cargo, SERVER, "--lib", "--", "--test-threads=4"], timeout=600, kind="rust", allowed_skips=[
-            "harness::direct::tests::live_direct_endpoints_and_chat_paths", "harness::direct::tests::live_opencode_uses_private_provider_url", "memory::store::background_tests::context_read_cost",
+            "brain::persona::input_tests::live_hearing_provenance_dialogue", "brain::luna_tools::tests::live_luna_semantic_tools", "harness::direct::tests::live_direct_endpoints_and_chat_paths", "harness::direct::tests::live_opencode_uses_private_provider_url", "memory::store::background_tests::context_read_cost",
             *["brain::gateway::tests::simulator::child_dialogues::live_" + scene for scene in
               ("family_moon_ferry", "family_quiet_radio", "family_sock_detective", "family_puddle_kitchen",
                "subject_math", "subject_english", "subject_chinese", "subject_history",

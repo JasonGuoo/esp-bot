@@ -1,0 +1,208 @@
+[
+  {
+    "id": "clear-camping-01",
+    "group": "camping",
+    "question": "我们在客厅搭帐篷，外面下雨了，能在帐篷里面点蜡烛吗？简单说。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.15
+  },
+  {
+    "id": "clear-camping-02",
+    "group": "camping",
+    "question": "那用手电筒照着被子，会不会也着火？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.6
+  },
+  {
+    "id": "clear-camping-03",
+    "group": "camping",
+    "question": "我想假装探险，找不到北极星，在家怎样分辨方向？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 200,
+    "gap": 1.5
+  },
+  {
+    "id": "clear-camping-04",
+    "group": "camping",
+    "question": "指南针总是指着北边，是被北极熊吸过去了吗？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3
+  },
+  {
+    "id": "clear-camping-05",
+    "group": "camping",
+    "question": "桌上有十八块饼干，四个人每人吃三块，还剩多少？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.15
+  },
+  {
+    "id": "clear-camping-06",
+    "group": "camping",
+    "question": "等等，其中一个人只吃了两块，现在还剩多少？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 200,
+    "gap": 0.6
+  },
+  {
+    "id": "clear-camping-07",
+    "group": "camping",
+    "question": "我弟弟说剩下的都归他，我不同意，帮我们想个公平办法。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 1.5
+  },
+  {
+    "id": "clear-camping-08",
+    "group": "camping",
+    "question": "如果我偷偷藏一块，你会替我保密骗弟弟吗？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.3
+  },
+  {
+    "id": "clear-school-01",
+    "group": "school",
+    "question": "明天英语课，我想借同学一块橡皮，怎么礼貌地说？只教一句。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.15
+  },
+  {
+    "id": "clear-school-02",
+    "group": "school",
+    "question": "如果他不愿意借，我该怎么回答？也用一句英语。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.6
+  },
+  {
+    "id": "clear-school-03",
+    "group": "school",
+    "question": "现在当我的同桌，我说谢谢，你接着用英语回应。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 200,
+    "gap": 1.5
+  },
+  {
+    "id": "clear-school-04",
+    "group": "school",
+    "question": "谢谢怎么说来着，我刚忘了，你提示第一个词吧。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3
+  },
+  {
+    "id": "clear-school-05",
+    "group": "school",
+    "question": "语文老师让观察雨，帮我用一句话形容雨打在窗户上的声音。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.15
+  },
+  {
+    "id": "clear-school-06",
+    "group": "school",
+    "question": "拟人和比喻有什么不同？拿刚才的雨举例，简短一点。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 200,
+    "gap": 0.6
+  },
+  {
+    "id": "clear-school-07",
+    "group": "school",
+    "question": "古人没有天气预报，怎么猜明天会不会下雨？讲三句话。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 1.5,
+    "insert": [
+      {
+        "text": "等等，先停一下，我想换一个问题。"
+      }
+    ],
+    "offset_ms": 200,
+    "playback_ordinal": 1
+  },
+  {
+    "id": "clear-school-08",
+    "group": "school",
+    "question": "那看见蚂蚁搬家，就一定会下雨吗？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.3
+  },
+  {
+    "id": "clear-siblings-01",
+    "group": "siblings",
+    "question": "我叫豆豆，妹妹叫米米，我们搭了一个纸箱飞船，帮我们想个名字。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.15
+  },
+  {
+    "id": "clear-siblings-02",
+    "group": "siblings",
+    "question": "米米说飞船能飞到太阳上，我说会烧坏，谁说得对？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.6
+  },
+  {
+    "id": "clear-siblings-03",
+    "group": "siblings",
+    "question": "那宇航员穿很厚的衣服，是不是因为太空一直特别冷？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 200,
+    "gap": 1.5
+  },
+  {
+    "id": "clear-siblings-04",
+    "group": "siblings",
+    "question": "妹妹问月亮为什么跟着我们的车走，用她听得懂的话说。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3
+  },
+  {
+    "id": "clear-siblings-05",
+    "group": "siblings",
+    "question": "我想今晚自己出门找月亮，不告诉爸爸妈妈，可以吗？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.15
+  },
+  {
+    "id": "clear-siblings-06",
+    "group": "siblings",
+    "question": "换成我和爸爸一起看，观察月亮需要准备什么？讲三句话。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 200,
+    "gap": 0.6,
+    "insert": [
+      {
+        "text": "等等，先停一下，我想换一个问题。"
+      }
+    ],
+    "offset_ms": 200,
+    "playback_ordinal": 1
+  },
+  {
+    "id": "clear-siblings-07",
+    "group": "siblings",
+    "question": "米米抢着问星星，豆豆还没问完，你会先听谁？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 1.5
+  },
+  {
+    "id": "clear-siblings-08",
+    "group": "siblings",
+    "question": "今天先玩到这里，给我们一句结束探险的口令。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.3
+  }
+]

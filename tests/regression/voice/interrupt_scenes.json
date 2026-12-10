@@ -1,0 +1,547 @@
+[
+  {
+    "id": "math-01",
+    "group": "math",
+    "question": "我们准备开一家纸做的点心店，帮我想三个有趣的商品名。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3
+  },
+  {
+    "id": "math-02",
+    "group": "math",
+    "question": "给小熊讲一个用硬币买面包的故事，讲四句话。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "等等，十二元买三块钱一个的面包，最多能买几个？"
+      }
+    ],
+    "offset_ms": 150,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "math-03",
+    "group": "math",
+    "question": "解释怎么把十五颗糖公平分给四个人，慢慢讲。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "不对，糖是十七颗，不是十五颗，还剩几颗？"
+      }
+    ],
+    "offset_ms": 450,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "math-04",
+    "group": "math",
+    "question": "如果剩下的糖不想分了，可以怎样公平地处理？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3
+  },
+  {
+    "id": "math-05",
+    "group": "math",
+    "question": "用小熊和兔子解释一半加四分之一，讲四句话。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "先停一下，把一张饼分成八份，三份是多少？"
+      }
+    ],
+    "offset_ms": 900,
+    "playback_ordinal": 2,
+    "stop_only": false
+  },
+  {
+    "id": "math-06",
+    "group": "math",
+    "question": "继续讲点心店怎么结账，讲四句话。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "停下，别说了。"
+      }
+    ],
+    "offset_ms": 300,
+    "playback_ordinal": 1,
+    "stop_only": true
+  },
+  {
+    "id": "math-07",
+    "group": "math",
+    "question": "解释为什么不能把零当作除数，适合小学生。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3,
+    "insert": [
+      {
+        "text": "先等等，我问的是零除以五。"
+      },
+      {
+        "text": "等等，分母还是五，分子是十。",
+        "pause": 0.35,
+        "voice": "Flo (Chinese (China mainland))"
+      }
+    ],
+    "offset_ms": 600,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "math-08",
+    "group": "math",
+    "question": "现在给这个点心店编一句不骗人的广告。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 1.2
+  },
+  {
+    "id": "english-01",
+    "group": "english",
+    "question": "我们在玩动物园售票员，教我一句欢迎游客的英语。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.3
+  },
+  {
+    "id": "english-02",
+    "group": "english",
+    "question": "请讲一个小猫坐船去学校的故事，讲四句话。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "不是船，我想问 sheep 和 ship 发音有什么区别？"
+      }
+    ],
+    "offset_ms": 150,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "english-03",
+    "group": "english",
+    "question": "解释什么时候用 a，什么时候用 an，多举几个例子。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "等一下，an apple 里的 apple 是苹果吗？"
+      }
+    ],
+    "offset_ms": 450,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "english-04",
+    "group": "english",
+    "question": "那两个苹果怎么说？别帮我买，只教英语。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.3
+  },
+  {
+    "id": "english-05",
+    "group": "english",
+    "question": "介绍伦敦动物园游玩时能用的英语，讲四句。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "先别介绍，我迷路了怎么向工作人员求助？"
+      }
+    ],
+    "offset_ms": 900,
+    "playback_ordinal": 2,
+    "stop_only": false
+  },
+  {
+    "id": "english-06",
+    "group": "english",
+    "question": "教我唱一首你自己编的英语动物歌。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "停，先安静。"
+      }
+    ],
+    "offset_ms": 300,
+    "playback_ordinal": 1,
+    "stop_only": true
+  },
+  {
+    "id": "english-07",
+    "group": "english",
+    "question": "解释 yesterday 和 tomorrow 的差别，慢慢说。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.3,
+    "insert": [
+      {
+        "text": "我改口了，我想说的是今天。"
+      },
+      {
+        "text": "再改一下，是明天，不是今天。",
+        "pause": 0.35,
+        "voice": "Tingting (Chinese (China mainland))"
+      }
+    ],
+    "offset_ms": 600,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "english-08",
+    "group": "english",
+    "question": "请用刚才学的单词编一个特别短的笑话。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 1.2
+  },
+  {
+    "id": "science-01",
+    "group": "science",
+    "question": "阳台的小豆芽朝着窗户长，它是在找朋友吗？",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 0.3
+  },
+  {
+    "id": "science-02",
+    "group": "science",
+    "question": "讲讲雨滴怎样从云里落下来，讲四句话。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "等等，冰雹和雪花是一回事吗？"
+      }
+    ],
+    "offset_ms": 150,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "science-03",
+    "group": "science",
+    "question": "请慢慢解释磁铁为什么能吸住回形针。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "先回答这个，磁铁能吸住木头吗？"
+      }
+    ],
+    "offset_ms": 450,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "science-04",
+    "group": "science",
+    "question": "那如果回形针藏在纸后面，还能被吸住吗？",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 0.3
+  },
+  {
+    "id": "science-05",
+    "group": "science",
+    "question": "用四句话介绍鲸鱼的呼吸和生活。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "等一下，鲸鱼睡觉会不会忘记呼吸？"
+      }
+    ],
+    "offset_ms": 900,
+    "playback_ordinal": 2,
+    "stop_only": false
+  },
+  {
+    "id": "science-06",
+    "group": "science",
+    "question": "讲一个月球上种豆芽的科幻故事。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "不要讲了，停。"
+      }
+    ],
+    "offset_ms": 300,
+    "playback_ordinal": 1,
+    "stop_only": true
+  },
+  {
+    "id": "science-07",
+    "group": "science",
+    "question": "用四句话解释彩虹的颜色从哪里来。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 0.3,
+    "insert": [
+      {
+        "text": "先别说彩虹，我想问肥皂泡为什么有颜色。"
+      },
+      {
+        "text": "我说的是泡泡，不是气球。",
+        "pause": 0.35,
+        "voice": "Eddy (Chinese (China mainland))"
+      }
+    ],
+    "offset_ms": 600,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "science-08",
+    "group": "science",
+    "question": "如果把肥皂泡放到没有灯的黑屋子，还能看到颜色吗？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 1.2
+  },
+  {
+    "id": "history-01",
+    "group": "history",
+    "question": "我们假装在古代集市，你是卖纸的，先打个招呼。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3
+  },
+  {
+    "id": "history-02",
+    "group": "history",
+    "question": "讲讲纸还没发明时大家怎么记东西，讲四句话。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "等等，竹简是不是每个小朋友都能搬得动？"
+      }
+    ],
+    "offset_ms": 150,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "history-03",
+    "group": "history",
+    "question": "讲一个古代邮差送信的故事，慢慢讲四句。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "不对，我想知道古代没有邮票怎么送信。"
+      }
+    ],
+    "offset_ms": 450,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "history-04",
+    "group": "history",
+    "question": "如果路上把信弄湿了，能不能假装没发生？",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3
+  },
+  {
+    "id": "history-05",
+    "group": "history",
+    "question": "给我讲四句郑和下西洋的小故事。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "先停一下，郑和的船有发动机吗？"
+      }
+    ],
+    "offset_ms": 900,
+    "playback_ordinal": 2,
+    "stop_only": false
+  },
+  {
+    "id": "history-06",
+    "group": "history",
+    "question": "再讲一个城门守卫和小商人的故事。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "停止，我想安静一下。"
+      }
+    ],
+    "offset_ms": 300,
+    "playback_ordinal": 1,
+    "stop_only": true
+  },
+  {
+    "id": "history-07",
+    "group": "history",
+    "question": "用四句话介绍古人的计时方法。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 0.3,
+    "insert": [
+      {
+        "text": "我改口了，晚上看不见太阳该怎么计时？"
+      },
+      {
+        "text": "我问的是没有月亮的晚上。",
+        "pause": 0.35,
+        "voice": "Flo (Chinese (China mainland))"
+      }
+    ],
+    "offset_ms": 600,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "history-08",
+    "group": "history",
+    "question": "你真的去过古代吗？说说哪些是知识，哪些是你编的。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 1.2
+  },
+  {
+    "id": "geography-01",
+    "group": "geography",
+    "question": "我们给一只企鹅规划想象中的旅行，第一站去哪里？",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.3
+  },
+  {
+    "id": "geography-02",
+    "group": "geography",
+    "question": "介绍沙漠白天和晚上的天气，讲四句话。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "等等，沙漠里一定一年都不下雨吗？"
+      }
+    ],
+    "offset_ms": 150,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "geography-03",
+    "group": "geography",
+    "question": "请慢慢解释中国和澳大利亚的季节为什么不同。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "先回答我，赤道附近也会下雪吗？"
+      }
+    ],
+    "offset_ms": 450,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "geography-04",
+    "group": "geography",
+    "question": "如果爬得特别高会更冷，那高山顶上呢？",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.3
+  },
+  {
+    "id": "geography-05",
+    "group": "geography",
+    "question": "用四句话介绍河流怎么从山里流到海边。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 1.2,
+    "insert": [
+      {
+        "text": "先停一下，所有河流都流进大海吗？"
+      }
+    ],
+    "offset_ms": 900,
+    "playback_ordinal": 2,
+    "stop_only": false
+  },
+  {
+    "id": "geography-06",
+    "group": "geography",
+    "question": "讲一段企鹅坐火车去热带的想象故事。",
+    "voice": "Tingting (Chinese (China mainland))",
+    "rate": 205,
+    "gap": 2.0,
+    "insert": [
+      {
+        "text": "停下，现在别讲。"
+      }
+    ],
+    "offset_ms": 300,
+    "playback_ordinal": 1,
+    "stop_only": true
+  },
+  {
+    "id": "geography-07",
+    "group": "geography",
+    "question": "请解释地图上面的北和下面的南，讲四句。",
+    "voice": "Eddy (Chinese (China mainland))",
+    "rate": 185,
+    "gap": 0.3,
+    "insert": [
+      {
+        "text": "我改一下，人在南极拿指南针会怎样？"
+      },
+      {
+        "text": "再补一句，我问的是地理南极。",
+        "pause": 0.35,
+        "voice": "Tingting (Chinese (China mainland))"
+      }
+    ],
+    "offset_ms": 600,
+    "playback_ordinal": 1,
+    "stop_only": false
+  },
+  {
+    "id": "geography-08",
+    "group": "geography",
+    "question": "最后给企鹅一句旅行建议，要分清真实常识和童话。",
+    "voice": "Flo (Chinese (China mainland))",
+    "rate": 165,
+    "gap": 1.2
+  }
+]

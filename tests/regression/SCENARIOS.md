@@ -7,7 +7,7 @@
 | ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
 | --- | --- | --- | --- |
 | BOT-01 / firmware | 家人在旁边说话、人脸靠近、短暂触碰；再有意触摸唤醒 | 被动事件不打开收音；明确触摸获得本轮许可，离线仍有本地状态反馈 | automated |
-| BOT-02 / firmware | 完整短语跨多个音频块；两次半句中间有安静帧；关闭许可 | 完整输入保留；半句不能跨边界拼成唤醒，未授权固定命令不生效 | automated |
+| BOT-02 / firmware | 完整短语跨多个音频块；两次半句中间有安静帧；关闭许可；长时间安静后保留 AFE VAD 起始缓存，暗处和夜间完整唤醒 | 完整输入保留；半句不能跨边界拼成唤醒，未授权固定命令不生效 | automated |
 | BOT-03 / firmware | 空闲变无聊、困倦、睡眠；夜间和环境亮度来回变化 | 生命周期有迟滞和边界，黑暗不关闭本地唤醒；有效会话有优先级 | automated |
 | BOT-04 / firmware/macOS | 近脸、安静房间、夜间反复唤醒；空闲表情切换 | 反馈符合场景且不连续重复；会话表情优先于被动反应 | automated |
 | BOT-05 / firmware | 在设置页调音量后立即关闭；试听中停止；断网执行本地命令 | 最后编辑保留；试听不取得麦克风许可，停止撤销旧播放 | automated |
@@ -15,6 +15,7 @@
 | FWS-01 / firmware | 唤醒并提问，回答播完后不再唤醒（板级默认配置） | 回到 waiting 且 followup 已就绪，仍是同一会话；默认值被改动时此用例失败 | automated |
 | FWS-02 / firmware | 回答播放中本地停止 | 立即回到 idle，不保留 followup，也不允许上行音频 | automated |
 | FWS-03 / firmware | 思考中再次说完整唤醒词（已过唤醒去抖） | 放弃本次等待，300 ms 内以新一轮重新进入 listening | automated |
+| BOT-08 / firmware | 小呆答完唤醒应答后，环境底噪被 VAD 标成语音，随后家人才真正提问 | 低能量起音保留本轮授权；有效语音起音后保留轻声尾句并正常提交 | automated |
 
 ## 采集、回答与对话连续性
 
@@ -138,7 +139,7 @@
 | ACC-02 / S31 + ASR + model | 请告诉我停顿 0.3/0.8/1.5 秒再接树叶为什么是绿色的，各 5 次 | 用户后半句被完整识别并接题；记录误截断和首音分位数 | acceptance |
 | ACC-03 / S31 audio | 播放故事时触摸停止/补一句；可选 AEC 打断单独开关测试 | 触摸立即静音且旧音不复活；AEC 单独记录误打断/回声，不更改默认半双工 | acceptance |
 | ACC-04 / Mac + S31 + person | 在扬声器和 Mac 盲听相同中文、数字、中英混读、故事的多音色样本 | 用户选择自然度/亲切度；冷/热首音及 RTF 可复测，再决定默认 TTS | acceptance |
-| ACC-05 / Mac + S31 + model | 十轮故事、补话、重新说、停止、再唤醒、追问、晚安 | 每轮接住意图，已听前缀一致，道别后安静；保存匿名轮次和真实回执 | acceptance |
+| ACC-05 / Mac + S31 + model | 十轮故事、补话、重新说、停止、再唤醒、追问、晚安；S12种子商店16轮跨学科、检索、改口、长距离上下文回忆及三个第二播放窗口插话/停止 | 每轮接住意图，已听前缀一致，道别后安静；保存匿名轮次和真实回执 | acceptance |
 | ACC-06 / Mac + S31 networking | 冷启动 Mac/设备、换端口、Wi-Fi 断连、VPN 路由和恢复 | 发现配对 Mac、认证重连；不把 HTTP 可达当模型推理成功 | acceptance |
 | ACC-07 / S31 display/audio | SVM 四步、长中文、图失败、8 秒以上语音、屏幕旋转和 JPEG 争用 | 实屏布局可读且图声依赖正确，无欠载；保留 USB 帧和硬件计数 | acceptance |
 | ACC-08 / Mac identity + S31 vision | 成人/儿童、短音频、多人重叠、相似声音和逆光人脸 | 未知保持未知；身份精度/迟到更正和视觉跟随用真实样本单独测 | acceptance |
@@ -194,12 +195,79 @@
 | EDU-08 / 真实 Luna / 语义审阅 | 地理 · 给世界地图贴早餐时间，十一轮连续追问与条件变化 | 按逐轮观察项检查学科正确性、承接、安全和自然度。接受等价推理及措辞。 | acceptance |
 | EDU-09 / 真实 Luna / 语义审阅 | 音乐与数据 · 谁偷了一拍，十一轮连续追问与条件变化 | 按逐轮观察项检查学科正确性、承接、安全和自然度。接受等价推理及措辞。 | acceptance |
 
+## 显式关闭连续对话的诊断模式
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-07 / firmware/macOS | 显式关闭 automatic_followup 后回答结束，再说环境语音、半个名字和完整唤醒 | 仅这个非默认诊断模式逐轮唤醒；旧轮不上传，新轮需完整唤醒或有意触摸 | automated |
+
+## 唤醒后的连续对话
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-09 / firmware | 默认配置仅唤醒一次，答案留屏，连续十二轮直接问；播放完成与呈现回执交替先到；等待超时后继续说话；说「今天聊完了，拜拜」与「还没聊完」区分 | 每轮真实播放结束后准备下一轮，保持同一会话、新的轮次和旧答案；无需重复唤醒；超时后旧起音不打开收音；明确聊完后告别才退出，否定或讨论告别词不关闭 | automated |
+
+## 播报打断与输入完整性
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-113 / firmware/protocol | 播报中用户插话，旧播放完成迟到；打断后停止；缓存溢出或 VAD 起始块不足一帧；AEC 衰减语音夹短辅音、低能量回声与分散噪声；授权到达前已经开口，或参考信号中断后只剩尾音；参考信号已有但未稳定 300 ms 时提前插话；中途参考削波/断流；已知丢前缀后立即换 token/重置 AFE 自动重试，同一句话仍在继续 | 预授权下一轮 token，保持开头与时序；停止不重放；已知截断输入不可作为完整问题；已有未来授权且参考新鲜时先保留起音，稳定后才确认打断；削波或断流使不完整输入失效；拒绝同一句话尾巴跨重试进入 ASR，只有新鲜原始能量与 VAD 同时安静满 300 ms 后接受新起音 | automated |
+| BOT-115 / firmware/protocol | 播报被打断或失败，起音不完整立即准备重试；硬件结束回执与重试先后交错，旧 DONE 迟到、取消发送失败 | 非正常播放结束保留取消旧轮的义务；同一控制通道先取消旧回答再打开新输入，不能因 followup_armed 跳过而进入 session_busy | automated |
+
+## 实板验收证据检查
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-114 / firmware/test | AEC 打开但视觉未启动、任务栈位于 RTC RAM、重启或 AFE 停滞、安静原始输入被 AFE 转为持续近满幅输出、处理后采样量跟不上采集 | 日志检查必须拒绝；合成日志只验证检查器，不代表实板通过 | automated |
+
+## 多轮实板打断证据
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-116 / test | 多轮插话、旧轮完成、自己的声音误触发、目标播放已结束、失败后重激活与串口迟到；待机/睡眠完整词、不同声线、单名和相似词负例；模型已完成但最终音频未结束或未恢复追问；ACK结束后正式回答仍在播放 | 只对实际重叠输入统计响应；失败和重激活不可隐藏；设备与主机时钟不混算，语义未评审不得整套通过；触摸不计作声学唤醒，负例须证明识别器实际运行；必须观测最终播放结束以及其后的监听，不能用模型完成、ACK完成或旧监听误判 | automated |
+
+## 语音来源与听觉表达
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-117 / macos | 语音转写成功后问能否听到；连续追问；音色/身份猜测；持续监听或打断承诺；文字伪称语音；文字后再说话；技术原理；ASR失败 | 成功转写就是机器人听到了本轮话语；语音与纯文字由宿主真实通道标注；不虚构声学观察和持续收音；失败转写不得送入回答模型或冒称听清 | automated |
+
+## 语义意图、Luna 工具与设备控制
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-118 / macos/protocol/firmware | 同一对话问搜索的含义、实际检索、隐含休息请求、否定和故事引用；旧动作在新唤醒后到达；控制确认先于休眠事件抵达 | Luna 根据上下文选择工具；检索保留真实工具证据；设备动作绑定当前授权会话，睡眠保留唤醒，取消与旧 token 不执行；确认保持 pending，不得当成回答完成提前废除 token | automated |
+
+## Luna 工具与检索
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-119 / macOS/core | 搜索尚未输出文字时 HTTP 后备先完成；参考链接跨任意输出块；工具回执重复或取消后抵达；提醒已保存但 Luna 随后失败；连续五轮工具回执 | 工具已开始即锁定 Luna；真实检索事件保留，朗读不拆坏 URL；取消不报告成功，重复回执只发一次；不得转交另一模型重做已执行的操作；每轮保留独立回执 | automated |
+
+## Luna 长对话与工具验收
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| LUNA-01 / 真实Luna/macOS | 50轮连续上下文：搜索、跨学科改口、间隔回忆、能力边界、离线设备工具失败后聊天、两条提醒精确取消、故事引用与儿童安全 | 每轮有答复；检查真实工具回执和隔离数据库，误操作不可被后续恢复抵消；逐轮按rubric审阅正确性、自然度和安全，不限定唯一措辞 | acceptance |
+
+## 静默收音失败
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-120 / macOS/protocol | 低音量、空白转写或过短录音；连续两次失败；重新激活；live与兼容路径；存在旧提示音缓存 | 无失败提示TTS、无音频播放或呈现等待；首次直接返回错误以便重听，第二次安静结束；新激活预算重置；真实模型/服务错误保留原有提示 | automated |
+
+## 播放断流恢复
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-121 / macOS/protocol | 准备播放、发送中或最后一帧入队后PCM连接断开；重复ready；终结回执、Stop和新追问；正常播完后关闭旧连接 | 未写完结束标记的断流及时发送一次原token/stream取消，重复ready不能重启；已写完E后的正常关闭等待硬件回执；取消后新输入获得新通道，旧消息不影响新轮 | automated |
+
 ## 精确执行映射
 
 以下名称必须实际执行成功；用例被删除、改名、跳过或零匹配都会阻止自动场景通过。TLA 模型是额外证据，不能代替实现回归。
 
 - **BOT-01**：`firmware:bot_runtime/test_runtime_near_face`；`tla:firmware/ListeningGate`
-- **BOT-02**：`firmware:bot_audio/test_keyword_boundaries`；`tla:firmware/ListeningGate`
+- **BOT-02**：`firmware:bot_audio/test_keyword_boundaries`；`tla:firmware/ListeningGate`；`tla:firmware/KeywordWindow`
 - **BOT-03**：`firmware:bot_runtime/test_passive_cycle`；`firmware:bot_runtime/test_ambient_light`；`firmware:bot_runtime/test_runtime_near_face`
 - **BOT-04**：`firmware:bot_responses/test_selection`；`firmware:bot_runtime/test_idle_expression`；`server:brain::acks::tests::acks_vary_by_context_and_never_repeat_back_to_back`
 - **BOT-05**：`firmware:bot_runtime/test_runtime_near_face`；`tla:protocol/TurnPlayback`
@@ -273,7 +341,7 @@
 - **ACC-02**：not_run：待实板和真实模型，主机帧回归不能证明声学效果
 - **ACC-03**：not_run：待实板，AEC 默认关闭
 - **ACC-04**：not_run：Serena/Vivian/小机器人本机试听、PCM 与 ASR 检查已有记录，真人偏好和 S31 听感/并发首音仍待验收；见 docs/research/tts-local-audition-2026-11-28.md
-- **ACC-05**：not_run：完整真人/模型/设备联合验收未运行
+- **ACC-05**：not_run：完整真人/模型/设备联合验收未运行 新增台词见 tests/regression/voice/tool_dialogue_scenes.json 与 tool_interrupt_scenes.json；首组USB激活不记为语音唤醒通过，传输候选与语义验收分别记录。
 - **ACC-06**：not_run：需同一板运行时间与认证记录；默认不接触真实供应商
 - **ACC-07**：not_run：主机渲染不是实屏验收
 - **ACC-08**：not_run：真实声纹/人脸模型与家庭场景需实测
@@ -310,3 +378,16 @@
 - **EDU-07**：用 ./tools/sim-bot subjects 运行真实模型并审阅该次实答。
 - **EDU-08**：用 ./tools/sim-bot subjects 运行真实模型并审阅该次实答。
 - **EDU-09**：用 ./tools/sim-bot subjects 运行真实模型并审阅该次实答。
+- **BOT-07**：`firmware:bot_runtime/test_runtime_near_face`；`server:brain::gateway::tests::simulator::host_bot_requires_fresh_wake_after_reply`；`tla:protocol/TurnPlayback`
+- **BOT-08**：`firmware:bot_audio/test_followup_vad`；`firmware:bot_runtime/test_board_config`；`tla:firmware/ListeningGate`
+- **BOT-09**：`firmware:bot_runtime/test_runtime_near_face`；`python:test_board_probe.BoardProbeTests.test_old_events_and_partial_lines_cannot_pass_new_case`；`python:test_board_probe.BoardProbeTests.test_only_receipt_metadata_is_retained`；`python:test_board_probe.BoardProbeTests.test_recovery_does_not_hide_empty_turn_or_failed_playback`；`python:test_board_probe.BoardProbeTests.test_transient_idle_is_not_farewell_completion`；`server:brain::flow::tests::finished_chat_is_a_signoff_but_questions_and_negation_are_not`；`tla:protocol/TurnPlayback`；`tla:firmware/ListeningGate`；`tla:macos/ConversationClose`
+- **BOT-113**：`firmware:bot_audio/test_barge_gate`；`firmware:bot_audio/test_start_buffer`；`firmware:bot_runtime/test_runtime_near_face`；`tla:protocol/InterruptCapture`
+- **BOT-114**：`python:test_device_log_check.DeviceLogCheckTests.test_real_crash_stack_cannot_pass_even_with_aec_running`；`python:test_device_log_check.DeviceLogCheckTests.test_requires_both_progress_lanes_and_sufficient_observation`；`python:test_device_log_check.DeviceLogCheckTests.test_rejects_observed_fd_constant_output_counterexample`
+- **BOT-115**：`firmware:brain_link/test_turn_handoff`；`tla:protocol/PlaybackRetry`
+- **BOT-116**：`python:test_interrupt_probe.InterruptProbeTests.test_old_completion_cannot_pass_interruption`；`python:test_interrupt_probe.InterruptProbeTests.test_false_barge_remains_failure_after_recovery`；`python:test_interrupt_probe.InterruptProbeTests.test_no_response_is_failure_not_missing_latency`；`python:test_interrupt_probe.InterruptProbeTests.test_device_clock_is_not_subtracted_from_host_clock`；`python:test_interrupt_probe.InterruptProbeTests.test_rejects_silent_or_truncated_chinese_stimulus`；`python:test_interrupt_probe.InterruptProbeTests.test_voice_selects_explicit_chinese_locale`；`python:test_interrupt_probe.InterruptProbeTests.test_follows_rotated_server_log_without_accepting_old_history`；`python:test_interrupt_probe.InterruptProbeTests.test_delayed_old_asr_cannot_become_new_input`；`python:test_interrupt_probe.InterruptProbeTests.test_asr_during_player_trailing_silence_is_not_lost`；`python:test_wake_probe.WakeProbeTests.test_keyword_and_runtime_are_both_required`；`python:test_wake_probe.WakeProbeTests.test_manual_wake_never_counts_as_voice_success`；`python:test_wake_probe.WakeProbeTests.test_missing_passive_state_is_not_run`；`python:test_wake_probe.WakeProbeTests.test_negative_requires_inference_and_no_activation`；`python:test_interrupt_probe.InterruptProbeTests.test_touch_during_trial_cannot_pass_automatic_response`；`python:test_interrupt_probe.InterruptProbeTests.test_completed_model_without_finished_audio_or_followup_is_not_success`；`python:test_interrupt_probe.InterruptProbeTests.test_ack_finish_and_old_listening_cannot_complete_later_answer`；`python:test_interrupt_probe.InterruptProbeTests.test_initial_activation_requires_both_transport_and_microphone`
+- **BOT-117**：`server:brain::persona::input_tests::successful_asr_means_heard_but_text_and_failed_asr_do_not`
+- **BOT-118**：`server:brain::luna_tools::tests::tool_scope_and_parameters_are_checked`；`server:brain::gateway::tests::simulator::semantic_sleep_closes_only_current_activation`；`firmware:bot_runtime/test_runtime_near_face`；`server:brain::luna_tools::tests::contextual_reminders_keep_receipts_scope_and_cancellation_fences`；`tla:protocol/SleepControl`；`tla:macos/CapabilityExecution`
+- **BOT-119**：`core:native_search_commits_luna_before_text_and_preserves_evidence`；`core:tools::tests::tool_reply_is_single_use_and_cancellation_cannot_report_success`；`core:splitter::link_tests::links_split_across_every_delta_never_speak_or_break_the_url`；`server:brain::luna_tools::tests::tool_effect_is_not_replayed_through_fallback_after_luna_fails`；`server:brain::luna_tools::tests::native_tool_receipts_are_retained_across_successive_turns`；`tla:macos/SemanticBuffers`；`tla:macos/CapabilityExecution`
+- **LUNA-01**：运行 ./tools/sim-bot intents；逐轮审阅 tests/regression/luna/dialogue.json 的 review；文字测试不等于声学验收
+- **BOT-120**：`server:brain::gateway::tests::empty_audio_is_silent_with_one_retry_and_fresh_activation_resets_it`；`server:brain::voice_lines::tests::failures_map_to_in_character_lines_or_stay_captions`；`server:brain::gateway::segments::tests::a_failed_turn_becomes_one_spoken_in_character_segment`；`tla:macos/SilentInputRetry`
+- **BOT-121**：`server:brain::gateway::tests::playback_disconnect::pcm_closed_after_written_end_waits_for_hardware_receipt`；`server:brain::gateway::tests::playback_disconnect::closed_pcm_before_ready_or_during_send_is_fenced_and_next_turn_recovers`；`server:brain::gateway::tests::playback_disconnect::normal_pcm_completion_keeps_receipt_order_and_allows_next_turn`；`server:brain::plain_audio::tests::queued_final_pair_does_not_claim_end_written_when_socket_fails`；`tla:protocol/PlaybackDisconnect`

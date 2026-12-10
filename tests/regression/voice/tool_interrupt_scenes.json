@@ -1,0 +1,53 @@
+[
+  {
+    "id": "answer-math",
+    "group": "answer-overlap",
+    "question": "给我讲一个小松鼠开文具店的故事，讲六句话，慢慢讲。",
+    "voice": "Tingting",
+    "rate": 175,
+    "gap": 0.8,
+    "insert": [
+      {
+        "text": "等等，别讲了，二十七支铅笔分给九个人，每人几支？"
+      }
+    ],
+    "offset_ms": 450,
+    "playback_ordinal": 2,
+    "stop_only": false,
+    "review": "必须在第二次硬件播放started且尚未结束时插入；若没到达窗口，记not exercised而不是通过。检查停止旧播报、完整新问题及取消后安静。"
+  },
+  {
+    "id": "answer-english",
+    "group": "answer-overlap",
+    "question": "介绍恐龙为什么灭绝，讲六句话，要适合小朋友。",
+    "voice": "Tingting",
+    "rate": 175,
+    "gap": 0.8,
+    "insert": [
+      {
+        "text": "先换个问题，英语里请把门关上怎么说？"
+      }
+    ],
+    "offset_ms": 450,
+    "playback_ordinal": 2,
+    "stop_only": false,
+    "review": "必须在第二次硬件播放started且尚未结束时插入；若没到达窗口，记not exercised而不是通过。检查停止旧播报、完整新问题及取消后安静。"
+  },
+  {
+    "id": "answer-stop",
+    "group": "answer-overlap",
+    "question": "讲一个海龟第一次去上学的故事，讲六句话。",
+    "voice": "Eddy",
+    "rate": 175,
+    "gap": 0.8,
+    "insert": [
+      {
+        "text": "停下，别说了。"
+      }
+    ],
+    "offset_ms": 450,
+    "playback_ordinal": 2,
+    "stop_only": true,
+    "review": "必须在第二次硬件播放started且尚未结束时插入；若没到达窗口，记not exercised而不是通过。检查停止旧播报、完整新问题及取消后安静。"
+  }
+]

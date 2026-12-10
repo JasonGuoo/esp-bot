@@ -18,6 +18,28 @@ case "${1:-demo}" in
         cargo test --offline --locked --manifest-path "$repo/server/bot-server/src-tauri/Cargo.toml" --lib \
           brain::gateway::tests::simulator::child_dialogues::live_"$test_prefix"_ -- --ignored --test-threads=2
         exec python3 "$repo/tests/regression/children/review.py" "$XIAODAI_DIALOGUE_REPORT" "$catalogue" ;;
+    intents)
+        umask 077
+        export DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}"
+        base="${HOME}/Library/Caches/esp-bot/intents"
+        mkdir -p "$base"
+        export XIAODAI_INTENT_REPORT=$(mktemp "$base/run.XXXXXXXX")
+        echo "Intent report: $XIAODAI_INTENT_REPORT"
+        cargo test --offline --locked --manifest-path "$repo/server/bot-server/src-tauri/Cargo.toml" --lib \
+          brain::luna_tools::tests::live_luna_semantic_tools -- --ignored --exact --nocapture
+        exit $?
+        ;;
+    hearing)
+        umask 077
+        base="${HOME}/Library/Caches/esp-bot/hearing"
+        mkdir -p "$base"
+        XIAODAI_HEARING_REPORT=$(mktemp "$base/run.XXXXXXXX")
+        export XIAODAI_HEARING_REPORT
+        echo "Transcript: $XIAODAI_HEARING_REPORT"
+        cargo test --offline --locked --manifest-path "$repo/server/bot-server/src-tauri/Cargo.toml" --lib \
+          brain::persona::input_tests::live_hearing_provenance_dialogue -- --ignored --exact --nocapture
+        echo "Real model run completed; review the eight answers and modality boundaries in the transcript."
+        ;;
     responsive)
         exec cargo test --offline --locked --manifest-path "$repo/server/bot-server/src-tauri/Cargo.toml" --lib \
           brain::gateway::tests::simulator:: -- --skip child_dialogues --test-threads=1 --nocapture ;;
@@ -27,15 +49,17 @@ case "${1:-demo}" in
     runtime) exec "$repo/firmware/components/bot_runtime/tests/run-host-macos.sh" runtime ;;
     shell) exec "$repo/firmware/components/bot_runtime/tests/run-host-macos.sh" simulator ;;
     -h|--help) cat <<'HELP'
-tools/sim-bot [demo|shell|responsive|children|subjects|runtime|gateway]
+tools/sim-bot [demo|shell|responsive|children|subjects|hearing|intents|runtime|gateway]
   demo   Run the firmware + authenticated loopback gateway clock scenario.
   shell  Enter one event per line, or redirect a script on stdin. EOF exits.
   responsive   Replay the #36 slow supplement, stop and background chat scenarios.
   children   Run four synthetic family conversations with the real Luna model; save transcripts for review.
   subjects  Run eight school-subject conversations with the real Luna model.
+  intents   Run fifty contextual tool, schoolwork, safety and recovery turns with real Luna.
+  hearing   Run eight real Luna turns across ASR/text boundaries; save answers for semantic review.
   runtime   Run the firmware interaction regressions on the Mac.
   gateway   Run the Rust gateway integration and protocol regressions.
-  Events: state, sound, audio-ready, link, disconnect, touch, supplement, tick <1..600000 ms>,
+  Events: state, sound, audio-ready, wake-ready, wake, link, disconnect, touch, supplement, tick <1..600000 ms>,
           onset, end, thinking, reply <caption>, stop.
   Each event prints the real firmware snapshot as JSON. Shell link and reply
   are injected adapter inputs. Demo connects to an isolated local Rust server.
