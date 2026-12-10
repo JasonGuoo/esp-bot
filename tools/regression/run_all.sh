@@ -41,7 +41,10 @@ export TMPDIR="$RUN_TMP/" XIAODAI_OFFLINE_REGRESSION=1 RUST_BACKTRACE=1
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}"
 export PATH="$HOME/.local/bin:$HOME/.elan/bin:$PATH"
 MODEL_PYTHON=${ESPBOT_MODEL_PYTHON:-$HOME/Xiaodai_Server/engines/model-python/bin/python}
-PYCOV="$HOME/workspace/temp/esp-bot/pycov"
+# coverage.py is pinned in the repo and staged per run into the run temp dir (removed at exit);
+# there is no persistent install.
+COV_PIN="$ROOT/tools/regression/requirements-coverage.txt"
+PYCOV="$RUN_TMP/pycov"
 SUMMARY="$OUT/summary.tsv"; : > "$SUMMARY"
 STARTED=$(date +%s)
 TRIPWIRE_PID=""
@@ -138,7 +141,15 @@ if [ "$COVERAGE" = 1 ]; then
     else
         skip coverage-rust "cargo-llvm-cov not installed (tools/regression/setup.sh)"
     fi
-    if [ -d "$PYCOV/coverage" ] && [ -x "$MODEL_PYTHON" ]; then
+    stage_log="$OUT/coverage-stage.log"; stage_err=""
+    if ! command -v uv >/dev/null; then stage_err="uv not found on PATH"
+    elif [ ! -x "$MODEL_PYTHON" ]; then stage_err="model python missing: $MODEL_PYTHON"
+    elif ! uv pip install --offline --quiet --python "$MODEL_PYTHON" --target "$PYCOV" -r "$COV_PIN" > "$stage_log" 2>&1; then
+        stage_err="offline staging of $(sed -n 's/^\([^#[:space:]][^#]*\).*/\1/p' "$COV_PIN" | xargs) from the uv cache failed (see $stage_log); pre-warm with tools/regression/setup.sh"
+    elif ! PYTHONPATH="$PYCOV" "$MODEL_PYTHON" -m coverage --version >> "$stage_log" 2>&1; then
+        stage_err="staged coverage.py does not run (see $stage_log)"
+    fi
+    if [ -z "$stage_err" ]; then
         export PYCOV MODEL_PYTHON ROOT
         run coverage-python bash -c '
             set -e; data="$OUT/coverage/.python.cov"; rm -f "$data"
@@ -151,7 +162,7 @@ if [ "$COVERAGE" = 1 ]; then
             PYTHONPATH="$PYCOV" "$MODEL_PYTHON" -m coverage json --data-file="$data" -o "$OUT/coverage/python.json"
             PYTHONPATH="$PYCOV" "$MODEL_PYTHON" -m coverage html --data-file="$data" -d "$OUT/coverage/python-html"'
     else
-        skip coverage-python "coverage.py not installed in $PYCOV (tools/regression/setup.sh)"
+        record coverage-python FAIL 0 "$stage_err"
     fi
     run coverage-gate python3 tools/regression/coverage_gate.py "$OUT/coverage"
 else

@@ -41,7 +41,7 @@ It holds:
 | regression | `tests/regression/run.py` steps suite, firmware, config-lock, server (incl. `brain::offline_e2e_tests`, simulator fixture scenarios, testkit), core (incl. `fixture_replay`, `lean_correspondence`), python, console, tla (all `formal/tla/*/*` twins with their code checks and mutant counterexamples), console-build, idf-build |
 | lean | `formal/lean/check.sh` |
 | coverage-server / -core | `cargo llvm-cov` (lib tests / all core tests) → JSON, lcov, HTML |
-| coverage-python | coverage.py over local-models, the fakes and these tools (from `~/workspace/temp/esp-bot/pycov`) |
+| coverage-python | stages the pinned coverage.py (`requirements-coverage.txt`) offline from the uv cache into the run temp dir, then runs it over local-models, the fakes and these tools. A staging failure is a FAIL with the reason, never a silent fallback |
 | coverage-gate | `coverage_gate.py` against `coverage-thresholds.json` |
 | network-guard | fails if the tripwire proxy logged any request |
 
@@ -65,8 +65,9 @@ scratch lives in `~/Xiaodai_Server/runtime/tmp/offline-e2e/`.
 `tools/regression/setup.sh` needs network and is never run by `run_all.sh`. It
 installs per-user tools:
 - `cargo-llvm-cov` and llvm-tools
-- coverage.py into a cache directory, not the model runtime
-- the TLA+ jar (checksum-verified)
+- the uv cache warmed with the pinned coverage.py (no persistent install; the version pin is
+  `requirements-coverage.txt` in the repo, and `run_all.sh` copies it into the run temp dir)
+- the TLA+ jar (checksum-verified) in `~/workspace/temp/esp-bot/tlaplus/1.7.4/`
 
 Lean needs elan (`~/.elan`).
 
