@@ -40,6 +40,7 @@ pub(crate) const MANIFEST_JSON: &str = include_str!("../../../persona/xiaodai/pe
 pub fn core() -> String { join(&[IDENTITY_MD, STYLE_MD, SPEECH_MD, SAFETY_MD, NAMES_MD, SELF_MD, HUMOR_MD, EXAMPLES_MD]) }
 
 /// The OpenCode agent's persona; its own tool and source rules follow it.
+#[allow(dead_code)]
 pub fn harness() -> String { join(&[IDENTITY_MD, STYLE_MD, SAFETY_MD, NAMES_MD, SELF_MD, HUMOR_MD]) }
 
 /// The scene (presentation JSON) prompt's persona paragraph.
