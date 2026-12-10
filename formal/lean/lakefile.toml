@@ -1,0 +1,5 @@
+name = "xiaodai-proofs"
+defaultTargets = ["XiaodaiProofs"]
+
+[[lean_lib]]
+name = "XiaodaiProofs"
