@@ -1,0 +1,9 @@
+(version 1)
+; Offline regression network guard (macOS sandbox-exec).
+; Any outbound connection that is not loopback, a unix socket or local mDNS
+; kills the offending process, so a test that reaches a model provider fails loudly.
+(allow default)
+(deny network-outbound (with send-signal SIGKILL) (remote ip "*:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-outbound (remote unix-socket))
+(allow network-outbound (remote udp "*:5353"))

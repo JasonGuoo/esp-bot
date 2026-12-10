@@ -1,0 +1,5 @@
+{
+  "server": {"lines": 74.0, "regions": 68.0, "functions": 68.0},
+  "core": {"lines": 68.0, "regions": 65.0, "functions": 67.0},
+  "python": {"lines": 35.0, "required": false}
+}
