@@ -565,4 +565,27 @@ mod tests {
         let target = store.copy_bundled().unwrap();
         assert!(std::fs::read_to_string(target.join("identity.md")).unwrap().contains("内置目录"));
     }
+
+    #[test]
+    fn scene_prompt_embeds_exactly_the_given_persona() {
+        let prompt = crate::brain::scene::system_prompt("PERSONA-SENTINEL-主人设", "zh", "ctx");
+        assert!(prompt.contains("PERSONA-SENTINEL-主人设"));
+        assert!(!prompt.contains(persona::scene().as_str()));
+    }
+
+    #[test]
+    fn in_flight_turn_keeps_its_snapshot_across_reload() {
+        let t = TestDir::new();
+        let over = t.set("config/persona/xiaodai");
+        let (store, _) = PersonaStore::load(dirs(&t, None));
+        let turn_a = store.snapshot();
+        edit(&over, "identity.md", "我是小呆，改过之后的新身份。");
+        store.reload().unwrap_or_else(|_| panic!("reload"));
+        let turn_b = store.snapshot();
+        let old = crate::brain::scene::system_prompt(&turn_a.scene, "zh", "ctx");
+        let new = crate::brain::scene::system_prompt(&turn_b.scene, "zh", "ctx");
+        assert!(!old.contains("改过之后的新身份"));
+        assert!(new.contains("改过之后的新身份"));
+        assert_ne!(turn_a.hash, turn_b.hash);
+    }
 }

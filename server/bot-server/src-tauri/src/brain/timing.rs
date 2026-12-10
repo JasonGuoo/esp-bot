@@ -19,7 +19,9 @@ pub struct TurnTimings {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub marks_ms: BTreeMap<String, u64>,
     /// The shared persona version that answered, for tone comparisons.
-    pub persona: &'static str,
+    pub persona: String,
+    pub persona_hash: String,
+    pub persona_source: String,
     /// Which brain answered: the Xiaodai core (winner route, time to first text/sentence,
     /// every engine attempt, Luna state) or OpenCode with the routing reason. Content-free.
     #[serde(skip_serializing_if = "Option::is_none")]

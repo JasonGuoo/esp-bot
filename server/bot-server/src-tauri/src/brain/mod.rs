@@ -182,6 +182,7 @@ pub struct Brain {
     pub models: Arc<ModelWorker>,
     pub memory: Arc<Store>,
     pub credentials: Arc<credentials::Credentials>,
+    pub persona: Arc<persona::PersonaStore>,
     sink: EventSink,
     turn_gate: AsyncRwLock<()>,
     active: StdMutex<HashMap<String, ActiveTurn>>,
@@ -212,10 +213,12 @@ pub struct Brain {
 impl Brain {
     #[cfg(test)]
     fn new(config_dir: PathBuf, worker_resource: Option<PathBuf>, sink: EventSink) -> Result<Arc<Self>, String> {
-        Self::with_keys(config_dir, worker_resource, sink, Arc::default())
+        let missing = config_dir.join("persona-none");
+        let persona = Arc::new(persona::PersonaStore::load(persona::PersonaDirs { env: None, override_dir: missing, bundled: None }).0);
+        Self::with_keys(config_dir, worker_resource, sink, Arc::default(), persona)
     }
 
-    fn with_keys(config_dir: PathBuf, worker_resource: Option<PathBuf>, sink: EventSink, keys: Arc<crate::harness::secrets::SessionKeys>) -> Result<Arc<Self>, String> {
+    fn with_keys(config_dir: PathBuf, worker_resource: Option<PathBuf>, sink: EventSink, keys: Arc<crate::harness::secrets::SessionKeys>, persona: Arc<persona::PersonaStore>) -> Result<Arc<Self>, String> {
         let memory_script = worker_resource.as_ref().and_then(|p|p.parent()).map(|p|p.join("memory_extract.py")).filter(|p|p.is_file());
         let graphiti_script=worker_resource.as_ref().and_then(|p|p.parent()).map(|p|p.join("graphiti_worker.py")).unwrap_or_else(||config_dir.join("engines/local-models/graphiti_worker.py"));
         let config = settings::load_or_create(&config_dir, worker_resource)?;
@@ -245,7 +248,7 @@ impl Brain {
         assistant.refresh(&memory)?;
         let graphiti=Arc::new(memory::graphiti::GraphitiClient::new(&config.memory.graphiti,graphiti_script));
         let brain = Arc::new(Self { models: ModelWorker::new(config.models.clone(), config_dir.clone()), config, config_dir,
-            harness, fast, memory, credentials, sink, turn_gate:AsyncRwLock::new(()), active:StdMutex::new(HashMap::new()), identity_jobs:StdMutex::new(HashMap::new()), tasks, assistant, device_states:StdMutex::new(HashMap::new()), device_volumes:device_volume::DeviceVolumes::default(), progress_audio:Mutex::new(HashMap::new()), acks:Default::default(), ack_warmup:Mutex::new(None), naming:StdMutex::new(HashMap::new()), understood:StdMutex::new(HashMap::new()), closing:Default::default(), failure_audio:Mutex::new(HashMap::new()), latency:Default::default(), graphiti, accepting:AtomicBool::new(false),
+            harness, fast, memory, credentials, persona, sink, turn_gate:AsyncRwLock::new(()), active:StdMutex::new(HashMap::new()), identity_jobs:StdMutex::new(HashMap::new()), tasks, assistant, device_states:StdMutex::new(HashMap::new()), device_volumes:device_volume::DeviceVolumes::default(), progress_audio:Mutex::new(HashMap::new()), acks:Default::default(), ack_warmup:Mutex::new(None), naming:StdMutex::new(HashMap::new()), understood:StdMutex::new(HashMap::new()), closing:Default::default(), failure_audio:Mutex::new(HashMap::new()), latency:Default::default(), graphiti, accepting:AtomicBool::new(false),
             cancellation_events, progress_events, foreground_generation, background:Mutex::new(None), memory_script, gateway:Mutex::new(None) });
         brain.install_task_handlers()?;
         Ok(brain)
@@ -521,7 +524,7 @@ impl BrainHost {
             emit("persona.load_fallback", json!({"from":fallback.from,"to":loaded.source,"errors":fallback.errors}));
         }
         emit("persona.loaded", json!({"version":loaded.version,"hash":loaded.hash,"source":loaded.source}));
-        let inner = Brain::with_keys(config_dir.clone(), resource.clone(), Arc::clone(&sink), Arc::clone(&keys));
+        let inner = Brain::with_keys(config_dir.clone(), resource.clone(), Arc::clone(&sink), Arc::clone(&keys), Arc::clone(&persona));
         Arc::new(Self {config_dir, resource, sink, keys, diagnostics, inner:RwLock::new(inner), lifecycle:Mutex::new(()),
             auto_start_pending:AtomicBool::new(true), persona})
     }
@@ -558,7 +561,7 @@ impl BrainHost {
         self.suppress_auto_start();
         let _lifecycle = self.lifecycle.lock().await;
         if let Ok(brain) = self.get() { brain.stop().await?; }
-        let next = Brain::with_keys(self.config_dir.clone(), self.resource.clone(), Arc::clone(&self.sink), Arc::clone(&self.keys));
+        let next = Brain::with_keys(self.config_dir.clone(), self.resource.clone(), Arc::clone(&self.sink), Arc::clone(&self.keys), Arc::clone(&self.persona));
         *self.inner.write().map_err(|_|"brain_host_poisoned")? = next.clone();
         let brain = next?;
         Ok(brain.status().await)
