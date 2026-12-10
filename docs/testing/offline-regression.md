@@ -147,6 +147,6 @@ Markdown links in the splitter are not modelled.
 
 ## Run time (this Mac, warm caches)
 
-- Full `run_all.sh`: about 6.5 min. Most of it is TLA+ (~3 min, each twin re-runs
-  its Rust checks), the server tests (~40 s), the IDF build (~65 s) and coverage (~70 s).
+- Full `run_all.sh`: 317 s (about 5.5 min; the first run with a cold IDF build took 386 s). Most of it is TLA+ (~3 min, each twin re-runs
+  its Rust checks), the server tests (~45 s), the IDF build (6–65 s) and coverage (~55 s). The last green run had 104 catalogue scenarios passed and 32 not_run; all 32 are acceptance/deferred rows that need real hardware, real models or people.
 - `--fast`: about 1.5 min.

@@ -11,7 +11,7 @@ The fixtures are in `tests/fixtures/llm`; the fakes are in
 `server/bot-server/src-tauri/src/testkit` and `tests/fakes`.
 
 ```sh
-exec zsh -l -c 'tools/regression/run_all.sh'            # full, about 6.5 min warm
+exec zsh -l -c 'tools/regression/run_all.sh'            # full, about 5.5 min warm
 exec zsh -l -c 'tools/regression/run_all.sh --fast'     # no TLA+/builds/coverage, about 1.5 min
 ```
 
