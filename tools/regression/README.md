@@ -25,7 +25,7 @@ Options:
 
 It exits 0 only when every step passes. The step table is printed and written to
 `<out>/summary.md`. The default `<out>` is
-`~/Library/Caches/esp-bot/regression-all/<time>/`, which is outside the checkout.
+`~/workspace/temp/esp-bot/regression-all/<time>/` (scratch under `~/workspace/temp/<project>/` per `~/workspace/README.md`), which is outside the checkout.
 It holds:
 - per-step logs
 - the `tests/regression/run.py` evidence report (`run-py/report.md`)

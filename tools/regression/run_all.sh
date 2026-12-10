@@ -11,7 +11,7 @@
 #   --skip-formal     no TLA+ (TLC) and no Lean
 #   --skip-builds     no console-build / idf-build
 #   --no-guard        run without the sandbox (debug only; the run is marked UNGUARDED)
-#   --out DIR         report directory (default ~/Library/Caches/esp-bot/regression-all/<time>)
+#   --out DIR         report directory (default ~/workspace/temp/esp-bot/regression-all/<time>)
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
 done
 
 STAMP=$(date +%Y%m%dT%H%M%S)
-OUT=${OUT:-$HOME/Library/Caches/esp-bot/regression-all/$STAMP}
+OUT=${OUT:-$HOME/workspace/temp/esp-bot/regression-all/$STAMP}
 case "$OUT" in "$ROOT"/*) echo "report directory must be outside the checkout" >&2; exit 2 ;; esac
 mkdir -p "$OUT/coverage"
 # Every test write goes under the runtime tmp area (std::env::temp_dir honours TMPDIR).

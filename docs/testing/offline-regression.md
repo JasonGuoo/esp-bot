@@ -109,7 +109,7 @@ Notes:
 - The fake model processes run as subprocesses, which coverage.py does not trace,
   so their lines look low.
 - HTML and lcov reports are kept outside the repo in
-  `~/Library/Caches/esp-bot/regression-all/<run>/coverage/`.
+  `~/workspace/temp/esp-bot/regression-all/<run>/coverage/`.
 
 ## TLA+ (TLC 1.7.4, `tools/check-tla-twins.sh`, run as the `tla` step)
 
