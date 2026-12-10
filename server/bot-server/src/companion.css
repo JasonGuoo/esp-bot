@@ -185,3 +185,7 @@
   .cc-messages { scroll-behavior: auto; }
   .cc-button { transition: none; }
 }
+
+.cc-persona-split { display: grid; grid-template-columns: minmax(140px, 220px) minmax(0, 1fr); gap: 12px; align-items: start; }
+.cc-persona-text { max-height: 420px; }
+.cc-error { color: #e0a49a; }

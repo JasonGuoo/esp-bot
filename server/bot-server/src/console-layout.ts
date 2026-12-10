@@ -10,6 +10,7 @@ export const CONSOLE_PANELS = [
   { id: "proactive", label: "定时提醒", hub: "family", group: "家人", description: "设置家人需要的定时提醒。", hint: "只播报你设置的提醒。普通问候发生在唤醒或触摸后的对话中。" },
   { id: "memory", label: "补充记忆", hub: "family", group: "家人", description: "手动添加或修改记忆。", hint: "后台自动整理的内容可能有误，可以随时修改或删除。家庭对话的记忆和来源在“家庭时间线”查看。" },
   { id: "models", label: "模型与密钥", hub: "manage", group: "管理", description: "模型顺序、服务端点与 API Key。", hint: "密钥只在本次运行的会话里使用。" },
+  { id: "persona", label: "人设", hub: "manage", group: "管理", description: "小呆的性格、说话方式和示范对话。", hint: "人设来自文件。编辑 ~/Xiaodai_Server/persona/xiaodai 里的文件后点“重新加载人设”，下一轮对话生效，不会断开机器人。" },
   { id: "local", label: "本地能力", hub: "manage", group: "管理", description: "这台 Mac 的语音、视觉与身份模型。", hint: "检查本机模型是否就绪、是否已加载。" },
   { id: "tools", label: "工具与授权", hub: "manage", group: "管理", description: "工具连接和待确认的操作。", hint: "每一次需要批准的工具操作都会在这里等待家长确认。" },
   { id: "devices", label: "设备连接", hub: "manage", group: "管理", description: "机器人连接、安全网关和设备凭据。", hint: "设备凭据只显示一次，离开页面时会清除。" },
@@ -73,6 +74,7 @@ export const consoleTemplate = `
         <section class="cc-box"><h2>模型设置</h2><p class="cc-muted">调整所选路线。保存后点击“运行设置 → 重载配置”生效；重载会结束设备互动。</p><form id="cc-route-form" class="cc-form"><label>三家模型的网络<select id="cc-provider-network"><option value="system">跟随系统</option><option value="active_interface">通过活动 Wi-Fi 或有线网卡直连</option></select></label><p class="cc-caption">同时作用于 GLM、DeepSeek、Qwen。直连失败时不会改走 VPN；搜索与其他工具仍使用原网络。</p><div class="cc-two-fields"><label>模型名称<input id="cc-route-model" required maxlength="256" placeholder="服务商提供的 model ID"></label><label>调用优先级<select id="cc-route-priority"></select></label></div><label>API 端点<input id="cc-route-endpoint" type="url" placeholder="https://…/v1"></label><label class="cc-check"><input id="cc-route-enabled" type="checkbox">启用此路线</label><p class="cc-caption" id="cc-route-reference"></p><div class="cc-inline"><button type="submit" class="cc-button" id="cc-route-save">保存模型设置</button><span class="cc-caption" id="cc-route-dirty"></span></div></form></section>
       </div></div>
     </section>
+    <section class="cc-panel cc-scroll" id="cc-panel-persona" aria-labelledby="cc-page-title" hidden></section>
     <section class="cc-panel cc-scroll" id="cc-panel-local" aria-labelledby="cc-page-title" hidden>
       <div class="cc-section-intro"><p>声音转写、人脸、声纹和语音合成留在这台 Mac。打开页面不会加载模型或启动采集。</p><div class="cc-inline"><button type="button" class="cc-button" id="cc-models-status">检查本机能力</button><button type="button" class="cc-button quiet" id="cc-models-unload">释放已加载模型</button></div></div>
       <div class="cc-capabilities" id="cc-model-capabilities"></div>

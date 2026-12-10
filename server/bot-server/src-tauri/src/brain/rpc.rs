@@ -53,6 +53,18 @@ impl BrainHost {
         }
         if method == "service.start" { return self.start().await; }
         if method == "service.stop" { self.stop().await?; return Ok(json!({"stopped":true})); }
+        // Persona methods work even when the brain failed to build.
+        if method == "persona.get" { return Ok(self.persona_get()); }
+        if method == "persona.reload" { return Ok(self.persona_reload().await); }
+        if method == "persona.copy_bundled" {
+            let dir = self.persona.copy_bundled()?;
+            return Ok(json!({"ok":true,"dir":dir}));
+        }
+        if method == "persona.use_bundled" {
+            let moved = self.persona.use_bundled()?;
+            let reload = self.persona_reload().await;
+            return Ok(json!({"ok":true,"moved_to":moved,"reload":reload}));
+        }
         let brain = self.get()?;
         if matches!(method,"artifact.get"|"artifact.read"|"artifact.import"|"presentation.get"|"presentation.receipts"|"tasks.get"|"tasks.list"|"tasks.events"|"tasks.submit"|"tasks.resume") {
             // The server can be stopped while the local console remains open.
@@ -314,3 +326,58 @@ fn memory_dispatch_now(store: &Store, method: &str, payload: Value) -> Result<Va
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T,String> { serde_json::from_value(value).map_err(|e|format!("request_invalid: {e}")) }
 fn value<T:Serialize>(value:T)->Result<Value,String>{serde_json::to_value(value).map_err(|e|e.to_string())}
 fn required<'a>(payload:&'a Value,key:&str)->Result<&'a str,String>{payload.get(key).and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or_else(||format!("{key}_required"))}
+
+impl BrainHost {
+    fn persona_get(&self) -> Value {
+        let snapshot = self.persona.snapshot();
+        let dirs = self.persona.dirs();
+        let brain = self.get().ok();
+        let language = brain.as_ref().map(|b| b.config.conversation.language.clone()).unwrap_or_else(|| "zh-CN".into());
+        let core = brain.as_ref().map(|b| b.fast.core().config().system_prompt.to_string()).unwrap_or_else(|| snapshot.core.clone());
+        let scene = scene::system_prompt(&snapshot.scene, &language, "（这里是每轮附带的本地上下文）");
+        json!({
+            "version":snapshot.version,"hash":snapshot.hash,"source":snapshot.source,"source_label":snapshot.source.label_zh(),
+            "dir":snapshot.dir,"override_dir":dirs.override_dir,"bundled_dir":dirs.bundled,"env_dir":dirs.env,
+            "loaded_at_ms":snapshot.loaded_at_ms,"warnings":snapshot.warnings,"blocks":snapshot.blocks,
+            "last_error":self.persona.last_error(),
+            "assembled":{"core":core,"harness":snapshot.harness,"scene":scene},
+        })
+    }
+
+    /// Re-reads the persona and applies it to the running core between turns; never stops the service.
+    async fn persona_reload(&self) -> Value {
+        let reloaded = match self.persona.reload() {
+            Ok(reloaded) => reloaded,
+            Err(failed) => return json!({"ok":false,"kept":{"version":failed.kept.version,"hash":failed.kept.hash},"errors":failed.errors}),
+        };
+        let snapshot = Arc::clone(&reloaded.snapshot);
+        (self.sink)(json!({"kind":"persona.reloaded","turn_id":Value::Null,"at_ms":crate::time::now_ms(),
+            "payload":{"version":snapshot.version,"hash":snapshot.hash,"source":snapshot.source,"changed":reloaded.changed}}));
+        let core_state = match (reloaded.changed, self.get().ok()) {
+            (true, Some(brain)) => {
+                let acquired = tokio::time::timeout(std::time::Duration::from_secs(5), brain.turn_gate.write()).await;
+                if let Ok(gate) = acquired {
+                    brain.fast.apply_persona(&snapshot.core).await;
+                    drop(gate);
+                    "applied"
+                } else {
+                    let core = snapshot.core.clone();
+                    let pending = Arc::clone(&brain);
+                    tauri::async_runtime::spawn(async move {
+                        let _gate = pending.turn_gate.write().await;
+                        pending.fast.apply_persona(&core).await;
+                    });
+                    "pending"
+                }
+            }
+            _ => "unchanged",
+        };
+        json!({"ok":true,"version":snapshot.version,"hash":snapshot.hash,"source":snapshot.source,"source_label":snapshot.source.label_zh(),
+            "changed":reloaded.changed,"warnings":snapshot.warnings,
+            "applied":{"scene":"next_turn","harness_turn":"next_turn","core_http":core_state,"codex_thread":core_state}})
+    }
+}
+
+#[cfg(test)]
+#[path = "persona_rpc_tests.rs"]
+mod persona_rpc_tests;

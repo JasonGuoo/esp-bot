@@ -7,6 +7,7 @@ import { mountVoiceAlbum } from "./voice-album";
 import { namePolicyError } from "./name-policy";
 import { mountHousehold, readArtifactContent } from "./household";
 import { mountProactive } from "./proactive";
+import { mountPersona } from "./persona";
 import { deviceDeliveryText, deviceReplyMetrics, needsModelSetup, renderActivity, renderBrainCore, renderCapabilities, renderDeviceStatus, renderRuntimeMetrics, renderTurnTimings, turnStageMetric, harnessTimingMetric, type DeviceDisplayReport } from "./console-presenters";
 import "./companion.css";
 import "./console.css";
@@ -191,6 +192,7 @@ export function mountCompanion(container: HTMLElement): CompanionController {
   };
   const voiceAlbum = mountVoiceAlbum($("#cc-panel-voices"), request, () => void refreshFamily(), playing => { voicePlaying = playing; updateControls(); });
   const proactive = mountProactive($("#cc-panel-proactive"), request, notice);
+  const persona = mountPersona($("#cc-panel-persona"), request, notice);
   const householdController = mountHousehold($("#cc-panel-household"), $("#cc-panel-tasks"), {
     request, notice, profiles: () => profiles, onProfilesChange: refreshFamily,
     openVoiceGroup: (id) => { activatePanel("voices"); voiceAlbum.open(id); },
@@ -320,6 +322,7 @@ export function mountCompanion(container: HTMLElement): CompanionController {
     householdController.setPanel(next, visible);
     voiceAlbum.show(next === "voices" && visible);
     proactive.show(next === "proactive" && visible);
+    persona.show(next === "persona" && visible);
     $("#cc-refresh-status").hidden = next === "voices";
     updateControls();
   }
@@ -1792,6 +1795,7 @@ export function mountCompanion(container: HTMLElement): CompanionController {
       householdController.setPanel(panel, visible);
       voiceAlbum.show(panel === "voices" && visible);
       proactive.show(panel === "proactive" && visible);
+      persona.show(panel === "persona" && visible);
     },
     dispose(): void {
       if (disposed) return;
