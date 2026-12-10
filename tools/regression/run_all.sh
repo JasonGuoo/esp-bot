@@ -41,7 +41,7 @@ export TMPDIR="$RUN_TMP/" XIAODAI_OFFLINE_REGRESSION=1 RUST_BACKTRACE=1
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}"
 export PATH="$HOME/.local/bin:$HOME/.elan/bin:$PATH"
 MODEL_PYTHON=${ESPBOT_MODEL_PYTHON:-$HOME/Xiaodai_Server/engines/model-python/bin/python}
-PYCOV="$HOME/Library/Caches/esp-bot/pycov"
+PYCOV="$HOME/workspace/temp/esp-bot/pycov"
 SUMMARY="$OUT/summary.tsv"; : > "$SUMMARY"
 STARTED=$(date +%s)
 TRIPWIRE_PID=""

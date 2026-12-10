@@ -41,7 +41,7 @@ It holds:
 | regression | `tests/regression/run.py` steps suite, firmware, config-lock, server (incl. `brain::offline_e2e_tests`, simulator fixture scenarios, testkit), core (incl. `fixture_replay`, `lean_correspondence`), python, console, tla (all `formal/tla/*/*` twins with their code checks and mutant counterexamples), console-build, idf-build |
 | lean | `formal/lean/check.sh` |
 | coverage-server / -core | `cargo llvm-cov` (lib tests / all core tests) → JSON, lcov, HTML |
-| coverage-python | coverage.py over local-models, the fakes and these tools (from `~/Library/Caches/esp-bot/pycov`) |
+| coverage-python | coverage.py over local-models, the fakes and these tools (from `~/workspace/temp/esp-bot/pycov`) |
 | coverage-gate | `coverage_gate.py` against `coverage-thresholds.json` |
 | network-guard | fails if the tripwire proxy logged any request |
 
