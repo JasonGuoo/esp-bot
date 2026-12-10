@@ -65,7 +65,13 @@ pub fn run() {
                     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../local-models/worker.py");
                     path.is_file().then_some(path)
                 });
-            let brain_host = brain::BrainHost::new(config_dir, resource_worker, brain_sink, diagnostics);
+            let persona_bundled = app.path().resource_dir().ok().map(|dir|dir.join("persona/xiaodai"))
+                .filter(|path|path.join("persona.json").is_file())
+                .or_else(|| {
+                    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../persona/xiaodai");
+                    path.join("persona.json").is_file().then_some(path)
+                });
+            let brain_host = brain::BrainHost::new(config_dir, resource_worker, brain_sink, diagnostics, persona_bundled);
             app.manage(Arc::clone(&brain_host));
             tauri::async_runtime::spawn(async move { brain_host.auto_start().await; });
 

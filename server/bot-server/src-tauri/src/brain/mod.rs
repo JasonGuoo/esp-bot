@@ -507,14 +507,23 @@ pub struct BrainHost {
     inner: RwLock<Result<Arc<Brain>,String>>,
     lifecycle: Mutex<()>,
     auto_start_pending: AtomicBool,
+    pub persona: Arc<persona::PersonaStore>,
 }
 
 impl BrainHost {
-    pub fn new(config_dir: PathBuf, resource: Option<PathBuf>, sink: EventSink, diagnostics: Option<DiagnosticSnapshot>) -> Arc<Self> {
+    pub fn new(config_dir: PathBuf, resource: Option<PathBuf>, sink: EventSink, diagnostics: Option<DiagnosticSnapshot>, persona_bundled: Option<PathBuf>) -> Arc<Self> {
         let keys = Arc::default();
+        let (persona, fallbacks) = persona::PersonaStore::load(persona::PersonaDirs::from_env(&config_dir, persona_bundled));
+        let persona = Arc::new(persona);
+        let loaded = persona.snapshot();
+        let emit = |kind: &str, payload: Value| sink(json!({"kind":kind,"turn_id":Value::Null,"at_ms":crate::time::now_ms(),"payload":payload}));
+        for fallback in &fallbacks {
+            emit("persona.load_fallback", json!({"from":fallback.from,"to":loaded.source,"errors":fallback.errors}));
+        }
+        emit("persona.loaded", json!({"version":loaded.version,"hash":loaded.hash,"source":loaded.source}));
         let inner = Brain::with_keys(config_dir.clone(), resource.clone(), Arc::clone(&sink), Arc::clone(&keys));
         Arc::new(Self {config_dir, resource, sink, keys, diagnostics, inner:RwLock::new(inner), lifecycle:Mutex::new(()),
-            auto_start_pending:AtomicBool::new(true)})
+            auto_start_pending:AtomicBool::new(true), persona})
     }
 
     pub fn get(&self) -> Result<Arc<Brain>, String> { self.inner.read().map_err(|_|"brain_host_poisoned".to_owned())?.clone() }
@@ -572,7 +581,7 @@ mod key_lifecycle_tests {
         struct Cleanup(PathBuf);
         impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
         let _cleanup = Cleanup(dir.clone());
-        let open = || BrainHost::new(dir.clone(), None, Arc::new(|_|{}), None);
+        let open = || BrainHost::new(dir.clone(), None, Arc::new(|_|{}), None, None);
         let host = open();
         let key = uuid::Uuid::new_v4().simple().to_string();
         let payload = json!({"route_id":"glm-coding-plan", "api_key":key});

@@ -38,6 +38,7 @@
       "icons/xiaodai.icns"
     ],
     "resources": {
+      "../persona/": "persona/",
       "../local-models/worker.py": "local-models/worker.py",
       "../local-models/qwen_robot.py": "local-models/qwen_robot.py",
       "../local-models/model_store.py": "local-models/model_store.py",

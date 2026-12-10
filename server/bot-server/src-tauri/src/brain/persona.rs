@@ -42,6 +42,9 @@ pub fn scene() -> String { join(&[IDENTITY_MD, STYLE_MD, SAFETY_MD, NAMES_MD]) }
 // The files end with a newline; trimming keeps the assembled text identical to the old constants.
 fn join(blocks: &[&str]) -> String { blocks.iter().map(|b| b.trim()).collect::<Vec<_>>().join("\n") }
 
+pub mod store;
+pub use store::{PersonaStore, PersonaSnapshot, PersonaSource, PersonaDirs, PersonaIssue};
+
 #[cfg(test)]
 mod tests {
     use super::*;
