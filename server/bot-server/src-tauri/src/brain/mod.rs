@@ -610,3 +610,6 @@ mod key_lifecycle_tests {
         assert_eq!(open().get().unwrap().harness.status().await["routes"][0]["session_key_set"],false);
     }
 }
+
+#[cfg(test)]
+mod offline_e2e_tests;

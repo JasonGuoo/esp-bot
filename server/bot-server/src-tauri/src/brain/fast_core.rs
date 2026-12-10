@@ -268,6 +268,25 @@ impl FastCore {
         *self.core.write().unwrap() = next;
     }
 
+    /// Tests: several loopback fake providers, raced in this order (first token wins).
+    #[cfg(test)]
+    pub(crate) fn use_loopback_routes(&self, routes: &[(&str, u16)], race_at_start: bool, first_token_timeout_ms: u64) {
+        let next = self.core().reconfigure(|cfg| {
+            cfg.routes = routes.iter().map(|(id, port)| {
+                let mut route = xd::Route::deepseek_flash();
+                route.id = (*id).into();
+                route.direct = false;
+                route.api_key_env.clear();
+                route.base_url = format!("http://127.0.0.1:{port}");
+                route
+            }).collect();
+            cfg.order = routes.iter().map(|(id, _)| (*id).to_owned()).collect();
+            cfg.http_race_at_start = race_at_start;
+            cfg.first_token_timeout_ms = first_token_timeout_ms;
+        });
+        *self.core.write().unwrap() = next;
+    }
+
     /// Session keys entered in the App override the launch environment, as for OpenCode.
     pub fn refresh_keys(&self, lookup: impl Fn(&str) -> Option<zeroize::Zeroizing<String>>) {
         let core = self.core();

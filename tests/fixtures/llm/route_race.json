@@ -1,0 +1,21 @@
+{
+  "format": "xiaodai-llm-fixture/1",
+  "id": "route-race",
+  "provider": "openai-chat",
+  "description": "Per-route behaviour for first-token-wins racing and failover. Each fake server instance is started with one route id; rules select on it.",
+  "rules": [
+    {"name": "slow-route", "when": {"route": "slow"},
+     "response": {"kind": "stream", "first_token_delay_ms": 3000, "chunks": ["慢路线的回答。"]}},
+    {"name": "fast-route", "when": {"route": "fast"},
+     "response": {"kind": "stream", "first_token_delay_ms": 30, "chunks": ["快路线先到。", "第二句也来了。"]}},
+    {"name": "broken-route", "when": {"route": "broken"},
+     "response": {"kind": "http_error", "status": 503, "body": {"error": {"message": "fixture outage"}}}},
+    {"name": "hung-route", "when": {"route": "hung"},
+     "response": {"kind": "hang"}},
+    {"name": "truncated-route", "when": {"route": "truncated"},
+     "response": {"kind": "truncated", "chunks": ["说到一半"]}},
+    {"name": "provider-error-route", "when": {"route": "provider-error"},
+     "response": {"kind": "provider_error", "message": "fixture provider error"}}
+  ],
+  "default": {"kind": "stream", "chunks": ["默认路线。"]}
+}

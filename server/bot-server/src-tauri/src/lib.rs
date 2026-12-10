@@ -13,6 +13,8 @@ mod data_root;
 mod diagnostics;
 mod version;
 mod capture_permission;
+#[cfg(test)]
+mod testkit;
 
 use std::sync::Arc;
 use tauri::{Emitter, Manager};

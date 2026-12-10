@@ -1,0 +1,17 @@
+{
+  "format": "xiaodai-llm-fixture/1",
+  "id": "codex-luna",
+  "provider": "codex-app-server",
+  "description": "Scripted Luna (codex app-server) turns: plain streaming, a device.sleep tool call answered by the host, a slow turn for barge-in/interrupt, a failure for HTTP fallback and the handoff mark.",
+  "rules": [
+    {"name": "sleep", "when": {"last_user_contains": ["去睡觉", "休息吧"]},
+     "response": {"kind": "tool_call", "arguments": {"capability_id": "device.sleep", "parameters": {}}, "then": ["好的，我去睡觉啦。"]}},
+    {"name": "slow", "when": {"last_user_contains": ["慢慢讲"]},
+     "response": {"kind": "reply", "delta_delay_ms": 400, "deltas": ["第一句。", "第二句。", "第三句。", "第四句。", "第五句。"]}},
+    {"name": "fail", "when": {"last_user_contains": ["出错"]},
+     "response": {"kind": "fail", "message": "fixture upstream failure"}},
+    {"name": "handoff", "when": {"last_user_contains": ["打印"]},
+     "response": {"kind": "handoff"}}
+  ],
+  "default": {"kind": "reply", "deltas": ["我是露娜驱动的小呆，", "很高兴和你聊天。"]}
+}

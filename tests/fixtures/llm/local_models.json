@@ -1,0 +1,16 @@
+{
+  "format": "xiaodai-llm-fixture/1",
+  "id": "local-models",
+  "provider": "local-models",
+  "description": "Local ASR, TTS and memory extraction. ASR input audio is a WAV whose payload carries an ASCII tag (see tests/fakes/README.md); TTS returns deterministic silence sized to the text; memory extraction returns household items.",
+  "rules": [
+    {"name": "asr-greeting", "when": {"audio_tag": "greeting"}, "response": {"kind": "transcript", "text": "小呆你好"}},
+    {"name": "asr-story", "when": {"audio_tag": "story"}, "response": {"kind": "transcript", "text": "给我讲个故事吧"}},
+    {"name": "asr-silence", "when": {"audio_tag": "silence"}, "response": {"kind": "error", "code": "no_speech", "message": "No recognized speech"}},
+    {"name": "extract-dinosaur", "when": {"transcript_contains": ["恐龙"]},
+     "response": {"kind": "extraction", "value": {"items": [{"kind": "event", "content": "孩子说想去看恐龙展", "sources": []}]}}},
+    {"name": "extract-name", "when": {"transcript_contains": ["我叫"]},
+     "response": {"kind": "extraction", "value": {"facts": [{"content": "孩子的名字叫小明", "category": "identity", "scope": "household", "quote": "我叫小明"}]}}}
+  ],
+  "default": {"kind": "extraction", "value": {"items": []}}
+}

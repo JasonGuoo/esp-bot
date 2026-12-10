@@ -1,0 +1,90 @@
+{
+  "format": "xiaodai-llm-fixture/1",
+  "id": "opencode-tools",
+  "provider": "opencode",
+  "description": "OpenCode harness replies for turns the fast core escalates (tool words or the 〔转交〕 mark). Replies follow the device response_schema.",
+  "rules": [
+    {
+      "name": "quota",
+      "when": {
+        "last_user_contains": [
+          "额度用完"
+        ]
+      },
+      "response": {
+        "kind": "step_failed",
+        "error": {
+          "type": "api",
+          "status": 429,
+          "message": "insufficient balance",
+          "response": {
+            "body": "{\"error\":{\"code\":\"insufficient_quota\"}}"
+          }
+        }
+      },
+      "times": 1
+    },
+    {
+      "name": "worksheet",
+      "when": {
+        "last_user_contains": [
+          "练习"
+        ]
+      },
+      "response": {
+        "kind": "reply",
+        "deltas": [
+          "{\"speech\":",
+          "\"练习题准备好了。\"}"
+        ],
+        "structured": {
+          "speech": "练习题准备好了。",
+          "expression": "happy",
+          "cards": [],
+          "effect": "none",
+          "outcome": "answered"
+        }
+      }
+    },
+    {
+      "name": "search",
+      "when": {
+        "last_user_contains": [
+          "搜索",
+          "查一下"
+        ]
+      },
+      "response": {
+        "kind": "reply",
+        "structured": {
+          "speech": "我查到了：今天是晴天。",
+          "expression": "happy",
+          "cards": [],
+          "effect": "read",
+          "outcome": "answered"
+        }
+      }
+    },
+    {
+      "name": "stuck",
+      "when": {
+        "last_user_contains": [
+          "卡住"
+        ]
+      },
+      "response": {
+        "kind": "hang"
+      }
+    }
+  ],
+  "default": {
+    "kind": "reply",
+    "structured": {
+      "speech": "后台助手处理好了。",
+      "expression": "happy",
+      "cards": [],
+      "effect": "none",
+      "outcome": "answered"
+    }
+  }
+}

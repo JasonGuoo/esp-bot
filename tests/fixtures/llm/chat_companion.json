@@ -1,0 +1,119 @@
+{
+  "format": "xiaodai-llm-fixture/1",
+  "id": "chat-companion",
+  "provider": "openai-chat",
+  "description": "Ordinary companion chat on the fast HTTP route: greeting, a two-sentence story streamed in small deltas with reasoning noise, and an escalation the core hands to OpenCode with the 〔转交〕 mark.",
+  "rules": [
+    {
+      "name": "slow-answer",
+      "when": {
+        "last_user_contains": [
+          "慢一点"
+        ]
+      },
+      "response": {
+        "kind": "stream",
+        "first_token_delay_ms": 900,
+        "chunks": [
+          "我慢慢想好了，",
+          "答案在这里。"
+        ]
+      }
+    },
+    {
+      "name": "never-answers",
+      "when": {
+        "last_user_contains": [
+          "一直等"
+        ]
+      },
+      "response": {
+        "kind": "hang"
+      }
+    },
+    {
+      "name": "greeting",
+      "when": {
+        "last_user_contains": [
+          "你好"
+        ]
+      },
+      "response": {
+        "kind": "stream",
+        "chunks": [
+          "你好呀，",
+          "我是小呆。",
+          "今天想聊点什么？"
+        ]
+      }
+    },
+    {
+      "name": "story",
+      "when": {
+        "last_user_contains": [
+          "讲个故事"
+        ]
+      },
+      "response": {
+        "kind": "stream",
+        "reasoning": [
+          "先想一个短故事"
+        ],
+        "chunk_delay_ms": 5,
+        "chunks": [
+          "从前有一只小兔子，",
+          "它很爱看星星。",
+          "有一天，",
+          "它数到了一百颗。"
+        ]
+      }
+    },
+    {
+      "name": "explicit-handoff",
+      "when": {
+        "last_user_contains": [
+          "帮我准备",
+          "交给后台"
+        ]
+      },
+      "response": {
+        "kind": "handoff"
+      }
+    },
+    {
+      "name": "remember-name",
+      "when": {
+        "last_user_contains": [
+          "我叫"
+        ]
+      },
+      "response": {
+        "kind": "stream",
+        "chunks": [
+          "好的，我记住了。"
+        ]
+      }
+    },
+    {
+      "name": "recall",
+      "when": {
+        "last_user_contains": [
+          "我刚才说"
+        ]
+      },
+      "response": {
+        "kind": "stream",
+        "chunks": [
+          "你刚才说了你的名字。"
+        ]
+      }
+    }
+  ],
+  "default": {
+    "kind": "stream",
+    "chunks": [
+      "嗯嗯，",
+      "我在听。"
+    ]
+  }
+}
