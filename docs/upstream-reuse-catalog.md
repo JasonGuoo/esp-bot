@@ -161,3 +161,7 @@ versioned device gateway are application adapters around these upstream systems.
 No tests, builds, model/API calls, dependency installation or CI were run for this
 source delivery. Rust/Python dependency resolution and actual Mac/device behavior
 remain unverified. The firmware WSS v3 client is still separate pending work.
+
+## 2026-12-05 收音/播放源码对照
+
+官方 esp-skainet 固定 `97885d425d951b41a50747e2c33743d0e233a3e3`；XiaoZhi 固定 `64fce182127080bcb7854c13206dc37a60ccd217`。对照 VAD cache、静音状态、feed/fetch、播放排空事件、在途输出与AEC模式边界，具体源链接、采用范围和未运行的实板对照见 [静默收音失败记录](review-silent-input-2026-12-05.md)。本轮没有复制上游实现或新增依赖。

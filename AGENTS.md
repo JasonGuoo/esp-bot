@@ -76,10 +76,20 @@
 
 ## User's research and reuse priority
 
-- Before implementing or debugging a feature, first inspect applicable official
-  examples and reuse working implementations where possible. Next consult the
-  official development documentation; then review other open-source projects.
-  Prefer adapting supported existing components to building replacements.
+- **2026-12-05 owner clarification: this applies to every feature, bug fix and
+  proposed design.** Before implementing or settling on a solution, inspect
+  applicable official examples and documentation AND mature open-source projects
+  with evidence of working deployments. Research comes before the change, not
+  as a retrospective justification.
+- Read the relevant examples and actual source, including state transitions,
+  error handling, versions and prerequisites; a list of links is insufficient.
+  Reuse existing research when it still matches the current version and problem.
+  Prefer adapting supported, working components over inventing replacements.
+- Record source links/versions, what is reused and the adaptation boundaries.
+  Explain why an existing solution is unsuitable before writing a custom one.
+  If no applicable example is found or a source is inaccessible, state the
+  search scope, gap and assumptions honestly. Source review is not runtime or
+  real-board verification; retain the required implementation regressions.
 - For requested firmware work, proceed with source changes, local builds, and
   routine application-only flashing/verification on the identified development
   board without repeatedly asking for confirmation. Preserve provisioning and

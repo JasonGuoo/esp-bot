@@ -677,3 +677,14 @@ USB 配对、WSS、既有语音与图文链路的旧版本结果见 [2026-11-15 
 本版 v3 **没有图像上传、人脸注册或人脸识别方法**。Mac 控制台已有明确点击的本地
 相机/文件识别入口，但不属于本设备协议。设备也不能通过本接口管理记忆、删除档案、
 签发凭据、修改配置、批准工具或执行任意 RPC。新增能力需先扩展版本化契约，再接线。
+
+
+## 语义设备控制 v1（2026-12-05）
+
+新设备在 `session.open.payload` 增加 `"device_control_version":1`。缺失或其他值视为不支持语义休眠；普通问答兼容，不把未支持的动作报为已应用。
+
+Mac 的 Luna 工具根据当前上下文提出 `device.sleep` 或 `device.end_conversation`。当前前台回合仍有效时，网关先撤销该激活的输出和准备工作，再返回 `response.payload.control_requested`（同一 payload 必须带 `presentation_pending:true`，防止被设备当成普通回答完成而提前撤销 token）与带**当前 runtime token** 的 `session.expired`：`code:"sleep"` 或 `code:"goodbye"`。前者进入手动休眠；后者只结束交谈。固件仍校验来源和精确 token，缺 token 的旧兼容事件不能授予休眠动作。
+
+收到休眠事件后 `bot_runtime` 关闭当前会话、收音上行和输出，保留本地完整关键词识别；新的完整唤醒/有意触摸可以开启新会话。迟到的旧休眠事件不得关闭新会话。这个消息是请求，不是硬件 applied 回执；当前没有额外的休眠确认消息，实板必须以设备状态日志验收。不改变持久提醒/任务生命周期。
+
+`protocol/SleepControl` 与真实网关 → C runtime 回归覆盖取消、再唤醒及旧 token 反例。声学唤醒率、AEC 和播报打断需独立验证。

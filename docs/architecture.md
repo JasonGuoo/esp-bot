@@ -1,5 +1,7 @@
 # 小呆系统架构：Bot 交互终端与 Mac 家庭后端
 
+**2026-12-05 工具接入增量：** Luna 原生网页检索与 `xiaodai_control` 复用既有宿主能力执行器；Luna 决定语义，Mac 校验参数和当前设备，`bot_runtime` 最终执行。默认取消纯文本模型竞速抢答；已执行工具后失败不跨模型重放。详见 [实现与验收记录](review-luna-tools-2026-12-05.md)。此增量不代表完整 RA-01～10 或声学打断已完成。
+
 **2026-11-25 设计增量，待实现：** [让小呆随时回应](specs/responsive-assistant/README.md)与 [issue #36](https://github.com/JasonGuoo/esp-bot/issues/36)定义交互控制、Luna/后端隔离、独立任务交付、统一能力和迟到身份绑定。第 9 节是本次后续实现目标；第 1～8 节保留原有架构与交付基线。具体当前缺口以[固定源码审查](specs/responsive-assistant/research.md)为准，不能从旧“源码交付”推导已满足新目标。
 
 **当前设计与源码交付：2026-11-16；开发基线：`5ae0c780e146a72ebf10f71f4d6976a0ed47e2fe`。** 本文是系统职责与产品约束的总入口。新家庭设计详见 [家庭陪伴规格](specs/household-companion/README.md)，事件与所有权见 [模块契约](module-contracts.md)，开发次序见 [实施计划](specs/household-companion/implementation-plan.md)。

@@ -1,5 +1,7 @@
 # 小呆 Mac bot-server：OpenCode、多模型、本地声音与记忆
 
+**2026-12-05 原生工具：** 默认由 Luna 同时负责对话、原生搜索与当前设备/提醒工具，按上下文理解执行意图；不再把搜索关键词一律转给 OpenCode。打印、媒体、文件、后台任务、私密档案仍保留现有执行路径。默认 `brain_core.mode=codex-only`，显式兼容模式不改写。协议、回执、回归与实际部署范围见 [本次记录](review-luna-tools-2026-12-05.md)。
+
 **2026-11-18 小呆大脑：** 普通对话默认由 `server/xiaodai-core` 回答（Luna 优先，GLM、DeepSeek 竞速），工具、任务、私密档案和核心转交的回合仍走 OpenCode。配置项为 `brain_core`，分工、记忆、停止和实测范围见 [验收记录](review-xiaodai-core-2026-11-18.md)。下文第 4 节描述的是 OpenCode 这条路。
 
 **2026-11-16 源码更新：** Mac 已接入家庭日会话、并行 ASR/身份、持续任务与分段呈现，具体配置与迁移见[首次交付](specs/household-companion/implementation-2026-11-16.md)。[第二轮静态审查](review-household-static-2026-11-16.md)进一步修正身份范围、遗忘、取消和呈现等问题，当前均为开发完成、待测试。下方较早日期的构建/实测说明只证明各自旧版本，不验证本次源码。
