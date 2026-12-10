@@ -10,7 +10,7 @@ for fault in DroppedPrefix LateReference RetrySuffix; do
         DroppedPrefix|RetrySuffix) invariant=WholePrefix ;;
         LateReference) invariant=EarlyOnsetKept ;;
     esac
-    if [ "$result" -ne 12 ] || ! rg -q "Invariant $invariant is violated" "$scratch/interrupt-$fault.log"; then
+    if [ "$result" -ne 12 ] || ! grep -Fq "Invariant $invariant is violated" "$scratch/interrupt-$fault.log"; then
         cat "$scratch/interrupt-$fault.log"
         echo "Expected $fault counterexample was not reproduced" >&2
         exit 1

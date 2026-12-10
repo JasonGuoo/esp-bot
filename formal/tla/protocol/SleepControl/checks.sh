@@ -4,7 +4,7 @@ result=0
 java -XX:+UseParallelGC -Xmx1g -cp "$jar" tlc2.TLC -workers 1 \
     -metadir "$scratch/sleep-missing-token" -config "$twin/MissingToken.cfg" \
     "$twin/SleepControl.tla" > "$scratch/sleep-missing-token.log" 2>&1 || result=$?
-if [ "$result" -ne 12 ] || ! rg -q 'Invariant NoStaleControl is violated' "$scratch/sleep-missing-token.log"; then
+if [ "$result" -ne 12 ] || ! grep -Fq 'Invariant NoStaleControl is violated' "$scratch/sleep-missing-token.log"; then
     cat "$scratch/sleep-missing-token.log"
     exit 1
 fi
@@ -15,7 +15,7 @@ result=0
 java -XX:+UseParallelGC -Xmx1g -cp "$jar" tlc2.TLC -workers 1 \
     -metadir "$scratch/sleep-completed-ack" -config "$twin/CompletedAck.cfg" \
     "$twin/SleepControl.tla" > "$scratch/sleep-completed-ack.log" 2>&1 || result=$?
-if [ "$result" -ne 12 ] || ! rg -q 'Invariant ControlAckIsNotCompletion is violated' "$scratch/sleep-completed-ack.log"; then
+if [ "$result" -ne 12 ] || ! grep -Fq 'Invariant ControlAckIsNotCompletion is violated' "$scratch/sleep-completed-ack.log"; then
     cat "$scratch/sleep-completed-ack.log"
     exit 1
 fi
