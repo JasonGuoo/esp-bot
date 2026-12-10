@@ -261,7 +261,7 @@ def main():
             parser.error("report directory must be outside the checkout")
         path.mkdir(parents=True, exist_ok=False, mode=0o700)
     else:
-        cache = Path.home() / "Library/Caches/esp-bot/regression"
+        cache = Path.home() / "workspace/temp/esp-bot/regression"
         cache.mkdir(parents=True, exist_ok=True)
         path = Path(tempfile.mkdtemp(prefix=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-"), dir=cache))
     revision, digest = provenance(env)

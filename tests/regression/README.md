@@ -37,7 +37,7 @@ TLA 的 `checks.sh` 会复跑它链接的少量 C/Rust 用例，保留原有独�
 ./tools/check-functional-regression.sh --model-python /absolute/path/to/model-python
 ```
 
-每次生成新的私有目录 `~/Library/Caches/esp-bot/regression/<UTC时间>-<随机串>/`，包含逐组日志、`report.json`、`report.md`、开始/结束时间、Git revision 与工作区改动摘要。报告目录必须在 checkout 外；也可用 `--report-dir /absolute/new/directory`。不读生产家庭数据库，不输出环境变量/凭据，不改变已运行 App 的设置。
+每次生成新的私有目录 `~/workspace/temp/esp-bot/regression/<UTC时间>-<随机串>/`，包含逐组日志、`report.json`、`report.md`、开始/结束时间、Git revision 与工作区改动摘要。报告目录必须在 checkout 外；也可用 `--report-dir /absolute/new/directory`。不读生产家庭数据库，不输出环境变量/凭据，不改变已运行 App 的设置。
 
 退出码：`0` = 所有**本机自动组和自动场景**通过；`1` = 失败、证据名称丢失或零用例；`2` = 缺环境、必需测试 skip、只跑子集等未完整运行。报告中 `acceptance/deferred` 始终独立为 `not_run`，不会因退出码 0 变成通过。
 

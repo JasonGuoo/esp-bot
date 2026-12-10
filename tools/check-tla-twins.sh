@@ -22,7 +22,9 @@ done
 
 version=1.7.4
 sha256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-cache_dir="${XDG_CACHE_HOME:-$HOME/Library/Caches}/esp-bot/tlaplus/$version"
+# Scratch under ~/workspace/temp/<project>/ per ~/workspace/README.md (not ~/Library/Caches).
+# ESPBOT_TLA_TOOLS_DIR overrides the parent of the versioned directory.
+cache_dir="${ESPBOT_TLA_TOOLS_DIR:-$HOME/workspace/temp/esp-bot/tlaplus}/$version"
 mkdir -p "$cache_dir"
 scratch=$(mktemp -d "$cache_dir/check.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT

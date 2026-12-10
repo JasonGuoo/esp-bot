@@ -10,7 +10,7 @@ case "${1:-demo}" in
     children|subjects)
         if [ "$1" = subjects ]; then catalogue=subjects; test_prefix=subject; else catalogue=scenes; test_prefix=family; fi
         umask 077
-        base="${HOME}/Library/Caches/esp-bot/children"
+        base="${HOME}/workspace/temp/esp-bot/children"
         mkdir -p "$base"
         XIAODAI_DIALOGUE_REPORT=$(mktemp -d "$base/run.XXXXXXXX")
         export XIAODAI_DIALOGUE_REPORT
@@ -21,7 +21,7 @@ case "${1:-demo}" in
     intents)
         umask 077
         export DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}"
-        base="${HOME}/Library/Caches/esp-bot/intents"
+        base="${HOME}/workspace/temp/esp-bot/intents"
         mkdir -p "$base"
         export XIAODAI_INTENT_REPORT=$(mktemp "$base/run.XXXXXXXX")
         echo "Intent report: $XIAODAI_INTENT_REPORT"
@@ -31,7 +31,7 @@ case "${1:-demo}" in
         ;;
     hearing)
         umask 077
-        base="${HOME}/Library/Caches/esp-bot/hearing"
+        base="${HOME}/workspace/temp/esp-bot/hearing"
         mkdir -p "$base"
         XIAODAI_HEARING_REPORT=$(mktemp "$base/run.XXXXXXXX")
         export XIAODAI_HEARING_REPORT

@@ -23,7 +23,7 @@
 ./tools/check-turn-playback.sh
 ```
 
-脚本依次检查 TLA+ 模型、真实固件 C 状态机和 Rust 网关。首次运行下载固定版本的 TLA+ Tools 1.7.4，每次使用前校验 SHA-256。JAR 默认缓存在 `~/Library/Caches/esp-bot/tlaplus/1.7.4/`，设置了 `XDG_CACHE_HOME` 时使用该缓存根目录。已准备好工具和 Cargo 依赖的 Mac 可以离线复跑。[运行脚本](../../../../tools/check-turn-playback.sh) · [官方发行包](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
+脚本依次检查 TLA+ 模型、真实固件 C 状态机和 Rust 网关。首次运行下载固定版本的 TLA+ Tools 1.7.4，每次使用前校验 SHA-256。JAR 默认缓存在 `~/workspace/temp/esp-bot/tlaplus/1.7.4/`（可用 `ESPBOT_TLA_TOOLS_DIR` 改到其他目录）。已准备好工具和 Cargo 依赖的 Mac 可以离线复跑。[运行脚本](../../../../tools/check-turn-playback.sh) · [官方发行包](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
 
 本机使用 OpenJDK 17、Apple Command Line Tools、仓库对应的 ESP-IDF 和已生成的 `firmware/build/config/sdkconfig.h`。Rust 测试使用锁定的依赖、临时数据库及本地测试数据。新 Mac 可按项目说明准备开发环境。[ESP-IDF 本机配置](../../../esp-idf-development.md) · [Mac 服务端开发环境](../../../mac-bot-server.md)
 
