@@ -775,3 +775,89 @@ async fn semantic_sleep_closes_only_current_activation() {
     assert_eq!(late["runtime"],fresh["runtime"]);assert_ne!(late["behavior"],"sleeping");
     rig.finish().await;
 }
+
+// ---- Fixture-driven device scenarios (tests/fixtures/llm, no real model) ----
+mod fixture_scenarios {
+    use super::*;
+    use crate::testkit::{codex, openai::FakeChat, Fixture};
+
+    async fn chat_rig() -> (Rig, FakeChat) {
+        let rig = Rig::new().await;
+        let chat = FakeChat::start(Fixture::load("chat_companion"), "primary").await;
+        rig.brain.fast.use_loopback_routes(&[("primary", chat.port)], true, 400);
+        (rig, chat)
+    }
+
+    async fn final_speech(rig: &mut Rig, id: &str, token: &Value) -> String {
+        loop {
+            let frame = rig.frame().await;
+            if frame["type"] == "response" && frame["id"] == id {
+                assert_eq!(frame["ok"], true, "{frame}");
+                assert_eq!(&frame["runtime"], token);
+                return frame["payload"]["scene"]["speech"].as_str().unwrap().to_owned();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn device_turn_is_answered_from_the_chat_fixture() {
+        timeout(Duration::from_secs(40), async {
+            let (mut rig, chat) = chat_rig().await;
+            let (token, _) = rig.open_chat(false).await;
+            rig.ask("hello", "你好", &token).await;
+            let speech = final_speech(&mut rig, "hello", &token).await;
+            assert_eq!(speech.replace(' ', ""), "你好呀，我是小呆。今天想聊点什么？");
+            let seen = rig.event(&format!("reply {speech}")).await;
+            assert_eq!(seen["reading"], speech);
+            assert_eq!(chat.answered_by(), ["greeting"]);
+            rig.finish().await;
+        }).await.expect("fixture chat deadline");
+    }
+
+    #[tokio::test]
+    async fn device_stop_barges_in_on_a_hung_provider_and_the_next_wake_answers() {
+        timeout(Duration::from_secs(40), async {
+            let (mut rig, chat) = chat_rig().await;
+            let (old, _) = rig.open_chat(false).await;
+            rig.ask("old", "你就一直等着", &old).await;
+            chat.wait_requests(1).await;
+            let stopped = rig.event("stop").await;
+            assert_eq!(stopped["uplink"], false);
+            assert_eq!(stopped["runtime"]["session_id"], 0);
+            rig.interrupt("session.close", &old).await;
+            chat.wait_cancelled(1).await;
+            let late = rig.event("reply 迟到的回答").await;
+            assert_eq!(late["reading"], "", "a stale answer must never be shown");
+            rig.event("tick 2600").await;
+            let (fresh, _) = rig.open_chat(false).await;
+            assert_ne!(fresh, old);
+            rig.ask("new", "你好", &fresh).await;
+            assert_eq!(final_speech(&mut rig, "new", &fresh).await.replace(' ', ""), "你好呀，我是小呆。今天想聊点什么？");
+            rig.finish().await;
+        }).await.expect("barge-in deadline");
+    }
+
+    #[tokio::test]
+    async fn luna_sleep_fixture_puts_the_device_to_sleep() {
+        timeout(Duration::from_secs(40), async {
+            let mut rig = Rig::with_model_mode("codex-only").await;
+            let (connector, log) = codex::connector(Fixture::load("codex_luna"));
+            rig.brain.fast.use_codex_connector(connector);
+            for command in ["link", "audio-ready", "touch", "tick 1200"] { rig.event(command).await; }
+            let token = rig.event("state").await["runtime"].clone();
+            let opened = send_request(&mut rig.socket, "sleep-open", "session.open", &json!({"activation":"touch","runtime":token,"device_control_version":1,
+                "output":{"version":1,"audio":false,"cards":["text"]}})).await;
+            assert_eq!(opened["ok"], true, "{opened}");
+            rig.event("onset").await; rig.event("end").await; rig.event("thinking").await;
+            rig.send("sleep", "assistant.text", json!({"runtime":token,"text":"你去睡觉吧"})).await;
+            let closed = loop {
+                let frame = rig.frame().await;
+                if frame["event"] == "session.expired" { break frame; }
+            };
+            assert_eq!(closed["code"], "sleep");
+            assert_eq!(rig.event("server-sleep").await["behavior"], "sleeping");
+            assert_eq!(log.tool_replies.lock().unwrap().len(), 1);
+            rig.finish().await;
+        }).await.expect("sleep deadline");
+    }
+}
