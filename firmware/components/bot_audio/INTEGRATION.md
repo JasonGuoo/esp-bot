@@ -12,7 +12,7 @@ Reconcile `bot_audio_set_session_ex(audio, &original_runtime_token, &options)` o
 | --- | --- |
 | `deliver_pcm` | Current authenticated transport is ready to consume this token's PCM |
 | `retain_start` | Permit bounded RAM-only capture after this token's RX/AFE fence |
-| `waiting_for_followup` | Use stricter VAD onset while waiting for the next sentence |
+| `require_onset_energy` | Require recent raw speech energy for the first question after a spoken wake or an automatic follow-up |
 | `local_commands` | Permit the fixed local control command graph after authorization |
 
 LISTENING/WAITING may enable retain/commands. THINKING/REPLY_PRESENT keep the session with all three capture permissions false so SESSION playback still works. Legacy `set_session` enables neither retention nor fixed commands. LAN v1 diagnostics never authorize audio.
@@ -67,10 +67,59 @@ Every successful BEGIN, including pre-first-frame reservation, blocks wake/VAD/a
 
 The actual pinned `mn7_cn` plus `fst` resources are packaged. Passive graph is command1/phrase0 `xiao dai xiao dai`; no standalone name is registered. Explicit listening adds only fixed commands10..18 listed in README. The single aligned MN input staging frame accommodates AFE/MN frame sizes, both 16 kHz mono. Dedicated compatible S31 WakeNet with exact whole-keyword metadata remains preferred. Keep MN enabled for active commands with WakeNet; it is idle during passive WakeNet mode. Disabling fallback also disables those commands. No stock wake word becomes an alias.
 
-The one-mic AFE path requires equal feed/fetch sizes and serializes reset/feed/fetch on its capture worker. Keep the official 50-frame native ring: minimum speech plus VAD delay reserve 256 ms before room for new PCM. Reducing it to four/eight 32 ms frames previously stalled feeding. Zero feed return still permits bounded fetch to drain temporary backpressure. This internal history is never exported.
+The AFE path accounts for native feed/fetch sample sizes and serializes reset/feed/fetch on its capture worker. Keep the official 50-frame native ring: minimum speech plus VAD delay reserve 256 ms before room for new PCM. Reducing it to four/eight 32 ms frames previously stalled feeding. Zero feed return still permits bounded fetch to drain temporary backpressure. This internal history is never exported.
 
 ESP-SR 2.6.1 CMake hardcodes partition name `model`, generates `build/srmodels/srmodels.bin`, and adds it to full `flash`. A complete flash without correct external-model configuration can overwrite a previously provisioned dedicated model. Generation depends explicitly on sdkconfig; changed external weights alone need regeneration. Keep vendor source weights outside generated `build/srmodels`. README links fixed official API/model commits and the XiaoZhi continuous-MN precedent.
 
 ## Verification scope
 
 The historical first real S31 build/flash on 2026-11-06 is recorded in [the board record](../../../docs/board-bringup-2026-11-06.md); it does not validate later additions. The 2026-11-13 MN/controls/active-command/onset/preview/progress changes have no ESP-IDF build, S31 run, flashing, model inference or acoustic acceptance in this session. All four audio C files passed an off-board C11 `-Wall -Wextra -Werror -fsyntax-only` check using exact ESP-SR 2.6.1 headers plus minimal platform declarations. It cannot validate linking, native model behavior, S31 execution, timing or acoustics. CPU/RAM peaks, graph-switch cost, false/missed commands, runtime codec controls, self-playback, long-answer progress and first-word capture still require physical testing. No CI was added.
+
+### 2026-12-04 interrupt experiment
+
+Default half-duplex remains unchanged pending physical acceptance. With both
+hardware-reference AEC and acoustic interruption explicitly enabled, runtime
+reserves a next-turn capture token during authorized session playback. The audio
+owner buffers AFE output and the official VAD onset cache under this token before
+reporting BARGE_IN. Runtime adopts that exact token through its revoke barrier.
+Only this adoption bypasses the ordinary post-playback input reset; Stop and
+settings revoke it normally. A 1500 ms protected buffer fails closed on prefix
+loss. Partial VAD cache blocks preserve their actual sample count. No pre-wake
+PCM is uploaded and no previous-turn PCM is relabelled.
+
+Candidate retention now uses a recent, unclipped hardware reference (200 ms
+freshness) inside that existing future lease. Confirmation still requires
+300 ms of reference settling. This separates early-onset retention from the
+stricter interruption gate. Clipping, a stalled read, stale reference or stopped
+playback invalidates the reference; an incomplete spoken prefix must retry.
+These are timing/ownership guarantees, not a measure of echo suppression.
+
+The capture worker uses internal DMA-capable RAM for its SIMD stack; the vision
+worker reserves a static DRAM stack. The pinned S31 heap also offers RTC RAM to
+generic allocations, which is unsuitable for the observed ESP-DL PIE access.
+See `tests/regression/voice/device_log_check.py` for the actual USB-log checkpoint;
+its synthetic unit fixture is not a hardware pass. Acoustic separation remains
+a distinct gate, including silent playback (no false interruption), overlapping
+user speech, complete first words, Stop and repeated sleep/wake.
+
+The opt-in AEC profile now uses official `AFE_TYPE_FD` / `AEC_MODE_FD_LOW_COST`
+and `MRNN` over the board's four TDM slots. The second physical microphone is
+still retained for raw stereo direction estimation, but SE is off and only the
+primary microphone enters FD processing. Mixing SR profile creation with the FD
+AEC mode produced constant near-full-scale output on this board; full-profile
+configuration is checked before creation. Audio and vision SIMD work is pinned
+to Core 1. See `docs/review-barge-sleep-2026-12-04.md` for each physical result.
+
+FD leaves WebRTC AGC off: on the observed S31 configuration that extra stage
+yielded approximately one output frame per four input frames. Native FD restored
+sample throughput; the ordinary SR profile retains its AGC. Barge-in continues
+to reject delayed AFE output. Its provisional residual-energy gate is separate
+from the raw-ADC follow-up onset gate, with bounded short gaps and a dedicated C
+regression. A threshold/unit-test pass alone does not establish echo rejection.
+
+Known incomplete input now stays quarantined across automatic retry tokens and
+AFE resets. It cannot be cached or uploaded as the next question's suffix.
+Only 300 ms of fresh quiet samples with both raw energy and VAD quiet releases
+this guard; reset silence, missing frames and wall-clock stalls do not count.
+The owner continues capture/recognition; playback and Stop remain independent.
+The guard does not claim that an acoustic pause proves a semantic sentence end.

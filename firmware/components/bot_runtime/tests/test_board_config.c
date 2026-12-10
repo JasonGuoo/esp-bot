@@ -56,6 +56,7 @@ static void render(const bot_board_config_t *b)
 static void test_golden(const char *path)
 {
     const bot_board_config_t board = bot_board_config(NULL);
+    assert(board.runtime.automatic_followup);
     render(&board);
     FILE *file = fopen(path, "rb");
     if (!file) { fprintf(stderr, "missing golden %s\n", path); exit(1); }
@@ -97,6 +98,9 @@ static void streaming(bot_audio_session_state_t *s) {
 }
 static void streaming_without_mac_uplink(bot_audio_session_state_t *s) { streaming(s); s->brain_uplink = false; }
 static void streaming_not_permitted(bot_audio_session_state_t *s) { streaming(s); s->audio_uplink_permitted = false; }
+static void spoken_wake(bot_audio_session_state_t *s) { s->activation = BOT_ACTIVATION_WAKE_WORD; }
+static void spoken_supplement(bot_audio_session_state_t *s) { spoken_wake(s); s->supplement_turn = true; }
+static void touch_wake(bot_audio_session_state_t *s) { s->activation = BOT_ACTIVATION_TOUCH; }
 static void waiting_followup(bot_audio_session_state_t *s) { s->conversation = BOT_CONVERSATION_WAITING; s->followup_armed = true; }
 static void thinking(bot_audio_session_state_t *s) { s->conversation = BOT_CONVERSATION_THINKING; }
 static void thinking_live(bot_audio_session_state_t *s) { thinking(s); s->live_turns = true; }
@@ -120,7 +124,10 @@ static void test_session_table(void)
         { "streaming utterance", make(streaming), true, { .deliver_pcm = true, .retain_start = true, .local_commands = true } },
         { "utterance without Mac uplink", make(streaming_without_mac_uplink), true, { .retain_start = true, .local_commands = true } },
         { "utterance not permitted", make(streaming_not_permitted), true, { .retain_start = true, .local_commands = true } },
-        { "waiting for follow-up", make(waiting_followup), true, { .waiting_for_followup = true, .local_commands = true } },
+        { "spoken wake guards noise onset", make(spoken_wake), true, { .require_onset_energy = true, .local_commands = true } },
+        { "explicit supplement retains onset", make(spoken_supplement), true, { .local_commands = true } },
+        { "manual wake retains onset", make(touch_wake), true, { .local_commands = true } },
+        { "waiting for follow-up", make(waiting_followup), true, { .require_onset_energy = true, .local_commands = true } },
         { "thinking, no live turns", make(thinking), true, { .stop_only = true } },
         { "thinking, live turns", make(thinking_live), true, { .allow_wait_supplement = true, .stop_only = true } },
         { "submitted, live turns", make(submitted_live), true, { .allow_wait_supplement = true, .stop_only = true } },
@@ -135,7 +142,7 @@ static void test_session_table(void)
         const bot_audio_session_plan_t plan = bot_audio_session_options_from_state(&cases[i].in);
         const bot_audio_session_options_t *want = &cases[i].out, *got = &plan.options;
         if (plan.open != cases[i].open || got->deliver_pcm != want->deliver_pcm || got->retain_start != want->retain_start ||
-            got->waiting_for_followup != want->waiting_for_followup || got->local_commands != want->local_commands ||
+            got->require_onset_energy != want->require_onset_energy || got->local_commands != want->local_commands ||
             got->allow_wait_supplement != want->allow_wait_supplement || got->stop_only != want->stop_only) {
             fprintf(stderr, "session case failed: %s\n", cases[i].name);
             exit(1);

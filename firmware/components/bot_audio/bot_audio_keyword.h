@@ -36,3 +36,8 @@ esp_err_t bot_audio_keyword_set_policy(bot_audio_keyword_t *keyword, bot_keyword
 /* 0: none, 1: complete wake phrase, otherwise a bot_voice_command_t ID. */
 int bot_audio_keyword_detect(bot_audio_keyword_t *keyword, int16_t *samples, size_t count,
                               float volume_dbfs, bool speech, bool allowed);
+/* Feed an official AFE utterance, including its withheld onset exactly once.
+ * Silence never spends the decoder's finite command window. Cache stays local. */
+int bot_audio_keyword_detect_afe(bot_audio_keyword_t *keyword, int16_t *samples, size_t count,
+                                  int16_t *onset, size_t onset_count,
+                                  float volume_dbfs, bool speech, bool allowed);

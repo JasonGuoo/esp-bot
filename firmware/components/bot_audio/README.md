@@ -141,7 +141,7 @@ ESP-SR 2.6.1 的 CMake 在 `CONFIG_PARTITION_TABLE_CUSTOM` 开启且找到 `mode
 
 新 token 或关闭会话增加 gate epoch。新采集窗口丢弃至少官方 I2S DMA 容量加一个采集块，再重置 AFE/VAD；完成后才发 `CAPTURE_READY.available=true`。它是本地收音条件，不等于网络已就绪。同 token 改网络就绪或 waiting 模式不会重置 RX/AFE，也不会把正在说的首字再次丢掉。完整 token、请求选项不变时调用严格幂等。
 
-运行时在进入 WAITING **之前**预分配下一 turn token，可以提前协商同轮网络；此时设置 `waiting_for_followup=true`、`retain_start=true`、`deliver_pcm=false`。只有官方 AFE 报语音，且授权、RX fence 之后的原始 ADC 帧 RMS 达到 −42 dBFS，才发追问 START。原始能量证据仅保留 320 ms 的时间戳，以对齐 AFE 的 256 ms 起音/延迟及一个输出帧；不依赖 AGC 后的增益或仅凭 VAD 元数据启动追问。播放清理、权限 fence、AFE 恢复与读失败会撤回这条证据，已开始的语音由 VAD 判断结束。START 消费预分配的同一 token，不再分配新 token；随后在传输条件满足时开启 deliver。被动环境声音仍不能开启会话。
+声学唤醒后的首句和会话内的自动追问设置 `require_onset_energy=true`。官方 AFE 报语音、授权后的原始 ADC 帧 RMS 达到 −42 dBFS，才发 START。320 ms 的能量证据对齐 AFE 的起音延迟和一个输出帧。播放清理、权限 fence、AFE 恢复与读失败都会撤回证据。语音开始后继续按 VAD 保留较轻的音节并判断结束。默认在 WAITING 前预分配下一轮 token，随后在传输就绪时开启 deliver。
 
 `retain_start` 明确授权 RX/AFE fence **之后**的 RAM 缓存。默认按完整采集帧保留最多 800 ms，PCM 上限 25,600 bytes，另有每帧元数据；范围 300..1500 ms，不写盘、不上传未授权音频。初始收听和 WAITING 在尚无 VAD START 时都只保留最新窗口，静默等待网络不会因时间超过窗口而失败。START 后按本地观察时刻及配置的 256 ms VAD onset/delay 余量保护起音；若传输仍未就绪并将覆盖受保护部分，立即清空并锁闭该 token，发 `BUFFER_OVERFLOW`，runtime 取消并提示重说。VAD 不可用或漏检时无法保证首字完整，不能把该 RAM 窗口当作录音或可靠转写缓存。
 

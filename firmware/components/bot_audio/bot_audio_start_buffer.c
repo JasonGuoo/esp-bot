@@ -64,7 +64,7 @@ size_t bot_audio_start_buffer_push(bot_audio_start_buffer_t *b, const bot_audio_
                                     int64_t protect_from_us, bool *protected_drop)
 {
     if (protected_drop) *protected_drop = false;
-    if (!b || !b->capacity || !frame || !frame->samples || frame->sample_count != b->frame_samples)
+    if (!b || !b->capacity || !frame || !frame->samples || !frame->sample_count || frame->sample_count > b->frame_samples)
         return 0;
     size_t evicted = 0;
     if (b->count == b->capacity) {

@@ -40,7 +40,8 @@ static const local_phrase_t s_commands[] = {
     {BOT_VOICE_COMMAND_QUIET, "an jing yi dian"},
     {BOT_VOICE_COMMAND_STOP, "ting zhi"},
     {BOT_VOICE_COMMAND_SUPPLEMENT, "bu yi ju"},
-    {BOT_VOICE_COMMAND_SLEEP, "wan an"},
+    /* Sleep is a contextual Luna action. A story mentioning goodnight is not
+     * a local command; retain only explicit local safety controls here. */
     {BOT_VOICE_COMMAND_THEME_BLUE, "huan cheng lan se"},
     {BOT_VOICE_COMMAND_HAPPY, "kai xin yi dian"},
     {BOT_VOICE_COMMAND_REPEAT, "zai shuo yi bian"},
@@ -185,6 +186,30 @@ void bot_audio_keyword_reset(bot_audio_keyword_t *keyword)
     clear_frame(keyword);
 }
 
+int bot_audio_keyword_detect_afe(bot_audio_keyword_t *keyword, int16_t *samples, size_t count,
+                                  int16_t *onset, size_t onset_count,
+                                  float volume_dbfs, bool speech, bool allowed)
+{
+    if (!allowed || !speech || !samples || !count || count > 4096 ||
+        !isfinite(volume_dbfs) || onset_count > 8192 || (onset_count && !onset)) {
+        bot_audio_keyword_reset(keyword);
+        return 0;
+    }
+    /* ESP-SR withholds vad_min_speech_ms/vad_delay_ms in vad_cache. Feeding
+     * only data drops those syllables; feeding silence also starts MultiNet's
+     * finite window at an arbitrary point before the user begins speaking. */
+    if (!keyword->previous_speech) {
+        for (size_t offset = 0; offset < onset_count;) {
+            size_t n = onset_count - offset;
+            if (n > 4096) n = 4096;
+            int detected = bot_audio_keyword_detect(keyword, onset + offset, n, volume_dbfs, true, true);
+            if (detected) return detected;
+            offset += n;
+        }
+    }
+    return bot_audio_keyword_detect(keyword, samples, count, volume_dbfs, true, true);
+}
+
 int bot_audio_keyword_detect(bot_audio_keyword_t *keyword, int16_t *samples, size_t count,
                               float volume_dbfs, bool speech, bool allowed)
 {
@@ -203,8 +228,8 @@ int bot_audio_keyword_detect(bot_audio_keyword_t *keyword, int16_t *samples, siz
     /* The official AFE already declares silence after its 600 ms release
      * hold. A second absolute -48 dBFS gate kept erasing quiet but valid speech
      * on this board before a four-syllable command could finish. Reset once at
-     * the actual VAD boundary. Continue feeding all frames so the next word's
-     * onset is retained before VAD's minimum-speech window is satisfied. */
+     * the actual VAD boundary. The AFE adapter supplies its onset cache before
+     * the first speech frame, without consuming the window during silence. */
     if (!speech && keyword->previous_speech) bot_audio_keyword_reset(keyword);
     keyword->previous_speech = speech;
     size_t offset = 0;

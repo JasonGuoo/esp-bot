@@ -18,7 +18,7 @@ struct bot_runtime {
     vatt_snapshot_t vision;
     bool has_vision, has_published, has_wake, wake_barrier_valid;
     bool has_acoustic_wake, has_link_state;
-    bool revoking, identity_exhausted, waiting_for_approval, manual_sleep;
+    bool revoking, identity_exhausted, waiting_for_approval, manual_sleep, accepting_barge;
     bool reply_presented, remote_audio_done, presentation_done_pending;
     bool reply_failed;
     uint8_t failed_reply_count;
@@ -46,7 +46,7 @@ struct bot_runtime {
     const bot_response_entry_t *response, *last_response;
     /* The Mac's validated per-segment emotion hint; preferred only while SPEAKING. */
     char segment_expression[BOT_EXPRESSION_MAX_BYTES + 1];
-    bool response_playback_done;
+    bool response_playback_done, response_is_replay;
     uint32_t response_started_ms, response_timeout_ms;
     uint32_t waking_since_ms, last_wake_ms, wake_barrier_ms, next_session_id;
     uint32_t last_acoustic_wake_ms;
@@ -152,6 +152,24 @@ static void derive_permissions(bot_runtime_t *runtime)
     state->proactive_active = engaged && proactive && !runtime->revoking;
     const bool listening = state->conversation == BOT_CONVERSATION_LISTENING ||
                            state->conversation == BOT_CONVERSATION_WAITING;
+    if (state->interrupt_accepted && (!engaged ||
+        state->token.epoch != state->interrupt_capture.epoch ||
+        state->token.session_id != state->interrupt_capture.session_id ||
+        state->token.turn_id != state->interrupt_capture.turn_id ||
+        (!runtime->revoking && !listening))) state->interrupt_accepted = false;
+    if (!state->interrupt_accepted) {
+        state->interrupt_source = state->interrupt_capture = (bot_session_token_t){0};
+        state->interrupt_playback_id = 0;
+        if (runtime->config.allow_barge_in && engaged && !runtime->revoking && !proactive &&
+            !state->local_response_active && state->conversation == BOT_CONVERSATION_SPEAKING &&
+            state->playback_id && state->token.epoch != UINT32_MAX && state->token.turn_id != UINT32_MAX) {
+            state->interrupt_source = state->interrupt_capture = state->token;
+            state->interrupt_capture.epoch++;
+            state->interrupt_capture.turn_id++;
+            state->interrupt_capture.focus_generation = 0;
+            state->interrupt_playback_id = state->playback_id;
+        }
+    }
     state->audio_uplink_permitted = listening && state->audio_session_requested && runtime->config.allow_audio_uplink &&
                                    state->audio_available && secure_link(runtime) &&
                                    state->utterance_seen &&
@@ -230,11 +248,12 @@ static void invalidate_output(bot_runtime_t *runtime, const bot_session_token_t 
     runtime->revoking = false;
 }
 
-typedef enum { SESSION_DISMISSED, SESSION_INACTIVE, SESSION_FAULT } session_end_reason_t;
+typedef enum { SESSION_DISMISSED, SESSION_INACTIVE, SESSION_COMPLETED, SESSION_FAULT } session_end_reason_t;
 
 static void dismiss_result(bot_runtime_snapshot_t *state)
 {
     state->reading_token = (bot_session_token_t){0};
+    state->reading_retained = false;
     state->reading_text[0] = 0;
     state->reading_notice[0] = 0;
     state->image_notice[0] = 0;
@@ -244,8 +263,10 @@ static void end_session(bot_runtime_t *runtime, uint32_t now_ms, session_end_rea
 {
     bot_session_token_t old = runtime->state.token;
     runtime->state.critical_fault |= reason == SESSION_FAULT;
-    if (reason != SESSION_INACTIVE) dismiss_result(&runtime->state);
-    else if (runtime->state.reading_token.session_id &&
+    runtime->state.reading_retained = reason == SESSION_COMPLETED &&
+        token_matches(runtime, &runtime->state.reading_token, false);
+    if (reason == SESSION_DISMISSED || reason == SESSION_FAULT) dismiss_result(&runtime->state);
+    else if (reason == SESSION_INACTIVE && runtime->state.reading_token.session_id &&
              !token_matches(runtime, &runtime->state.reading_token, false) &&
              !runtime->state.reading_notice[0] &&
              runtime->state.activation != BOT_ACTIVATION_PROACTIVE) {
@@ -288,6 +309,7 @@ static void end_session(bot_runtime_t *runtime, uint32_t now_ms, session_end_rea
 
 static bool begin_turn_with_intent(bot_runtime_t *runtime, uint32_t now_ms, bool supplement)
 {
+    if (!runtime->accepting_barge) runtime->state.interrupt_accepted = false;
     bot_session_token_t old = runtime->state.token;
     runtime->state.wait_stage = BOT_WAIT_NONE;
     runtime->waiting_for_approval = false;
@@ -369,9 +391,27 @@ static bool arm_followup(bot_runtime_t *runtime, uint32_t now_ms)
     return true;
 }
 
+static void finish_turn(bot_runtime_t *runtime, uint32_t now_ms)
+{
+    bot_runtime_snapshot_t *state = &runtime->state;
+    const bool failed = runtime->reply_failed;
+    if (failed) memcpy(state->reading_notice, state->caption, sizeof(state->reading_notice));
+    if (runtime->config.automatic_followup) {
+        if (arm_followup(runtime, now_ms)) {
+            runtime->failed_reply_count = failed ? 1 : 0;
+            if (failed) memcpy(state->caption, state->reading_notice, sizeof(state->caption));
+        }
+        return;
+    }
+    end_session(runtime, now_ms, SESSION_COMPLETED);
+    if (failed && !state->reading_token.session_id)
+        memcpy(state->caption, state->reading_notice, sizeof(state->caption));
+}
+
 static bool begin_session(bot_runtime_t *runtime, uint32_t now_ms)
 {
     runtime->manual_sleep = false;
+    runtime->state.reading_retained = false;
     runtime->state.wait_stage = BOT_WAIT_NONE;
     runtime->waiting_for_approval = false;
     runtime->reply_presented = false;
@@ -537,6 +577,10 @@ static bot_response_context_t response_context(const bot_runtime_t *runtime, uin
 
 static void finish_local_response(bot_runtime_t *runtime, uint32_t now_ms)
 {
+    if (runtime->response_is_replay && !runtime->config.automatic_followup) {
+        end_session(runtime, now_ms, SESSION_COMPLETED);
+        return;
+    }
     runtime->state.local_response_active = false;
     runtime->response = NULL;
     runtime->response_playback_done = false;
@@ -555,11 +599,12 @@ static uint8_t response_gain(const bot_runtime_t *runtime, const bot_response_en
 }
 
 static void start_local_response(bot_runtime_t *runtime, const bot_response_entry_t *entry,
-                                 uint32_t now_ms)
+                                 uint32_t now_ms, bool replay)
 {
     if (!entry || !runtime->ops.play_wake_response || !runtime->state.audio_available ||
         runtime->state.voice_settings.muted || !runtime->state.voice_settings.volume_percent) return;
     runtime->response = entry;
+    runtime->response_is_replay = replay;
     runtime->state.local_response_active = true;
     runtime->response_playback_done = false;
     runtime->response_started_ms = now_ms;
@@ -603,9 +648,13 @@ static void apply_local_command(bot_runtime_t *runtime, bot_voice_command_t comm
     }
     /* Recognition consumed this utterance locally. Revoke the old remote turn
      * before applying an action, even when the Mac is unavailable. */
-    const bot_session_token_t old = state->token;
-    invalidate_output(runtime, &old);
-    if (!arm_followup(runtime, now_ms)) return;
+    if (runtime->config.automatic_followup || command == BOT_VOICE_COMMAND_REPEAT) {
+        const bot_session_token_t old = state->token;
+        invalidate_output(runtime, &old);
+        if (!arm_followup(runtime, now_ms)) return;
+    } else {
+        end_session(runtime, now_ms, SESSION_COMPLETED);
+    }
     switch (command) {
     case BOT_VOICE_COMMAND_VOLUME_UP:
         state->voice_settings.volume_percent = state->voice_settings.volume_percent > BOT_VOICE_VOLUME_MAX - 5 ?
@@ -636,10 +685,14 @@ static void apply_local_command(bot_runtime_t *runtime, bot_voice_command_t comm
         strcpy(state->expression, "happy");
         break;
     case BOT_VOICE_COMMAND_REPEAT:
-        if (runtime->last_response && !state->voice_settings.muted && state->voice_settings.volume_percent) {
+        if (runtime->last_response && runtime->ops.play_wake_response &&
+            !state->voice_settings.muted && state->voice_settings.volume_percent) {
             state->followup_armed = false;
-            start_local_response(runtime, runtime->last_response, now_ms);
-        } else strcpy(state->caption, "暂时没有可以重播的本地应答");
+            start_local_response(runtime, runtime->last_response, now_ms, true);
+        } else {
+            if (!runtime->config.automatic_followup) end_session(runtime, now_ms, SESSION_COMPLETED);
+            strcpy(state->caption, "暂时没有可以重播的本地应答");
+        }
         break;
     default: break;
     }
@@ -667,7 +720,7 @@ static void mark_wake(bot_runtime_t *runtime, const bot_event_t *event, uint32_t
         !runtime->state.audio_available) return;
     const bot_response_entry_t *entry = bot_responses_select(&runtime->responses, &context);
     if (!entry) return;
-    start_local_response(runtime, entry, now_ms);
+    start_local_response(runtime, entry, now_ms, false);
 }
 
 static bool state_event(bot_event_kind_t kind)
@@ -932,8 +985,11 @@ static void handle_event(bot_runtime_t *runtime, const bot_event_t *event, uint3
             state->rejected_events++;
             break;
         }
-        if (arm_followup(runtime, now_ms))
-            strcpy(state->caption, "连接还没准备好，请等就绪后再说一次");
+        if (!runtime->config.automatic_followup) {
+            end_session(runtime, now_ms, SESSION_COMPLETED);
+            strcpy(state->caption, "没听全，请叫小呆小呆后重说完整问题");
+        } else if (arm_followup(runtime, now_ms))
+            strcpy(state->caption, "没听全，等你说完后请重说完整问题");
         break;
     case BOT_EVENT_LOCAL_COMMAND:
         if (stopped_this_step || !is_active(runtime) || state->settings_open || state->critical_fault ||
@@ -958,14 +1014,18 @@ static void handle_event(bot_runtime_t *runtime, const bot_event_t *event, uint3
         if (!runtime->config.allow_barge_in || !is_active(runtime) || state->settings_open ||
             state->critical_fault || state->local_response_active ||
             state->conversation != BOT_CONVERSATION_SPEAKING || !state->playback_id ||
-            state->playback_id != event->data.playback.id || !token_matches(runtime,&event->token,false)) {
+            state->playback_id != event->data.playback.id || !state->interrupt_capture.session_id ||
+            !token_matches(runtime,&event->token,false)) {
             state->rejected_events++;
             break;
         }
-        /* Retire output/capture leases before returning to listening. The old
-         * AFE onset is never relabelled; only subsequent fence-cleared audio
-         * belongs to the new turn. Server task ownership stays server-side. */
+        /* The AEC adapter already captured under the reserved future token.
+         * Publish adoption through the cancellation barrier, then open only
+         * that token. Stop/settings never carry this adoption flag. */
+        state->interrupt_accepted = true;
+        runtime->accepting_barge = true;
         begin_turn_with_intent(runtime,now_ms,true);
+        runtime->accepting_barge = false;
         break;
     case BOT_EVENT_UTTERANCE_STARTED:
         if (!is_active(runtime) || state->critical_fault || state->settings_open ||
@@ -1117,7 +1177,7 @@ static void handle_event(bot_runtime_t *runtime, const bot_event_t *event, uint3
             if (runtime->presentation_done_pending) {
                 runtime->presentation_done_pending = false;
                 if (event->kind == BOT_EVENT_PLAYBACK_DONE)
-                    arm_followup(runtime, now_ms);
+                    finish_turn(runtime, now_ms);
             }
             break;
         }
@@ -1125,7 +1185,7 @@ static void handle_event(bot_runtime_t *runtime, const bot_event_t *event, uint3
         /* A very short clip may finish before the queued text receipt is
          * drained. Do not retire that token until its PRESENT has been applied. */
         if (!state->voice_settings.spoken_answers || runtime->reply_presented)
-            arm_followup(runtime, now_ms);
+            finish_turn(runtime, now_ms);
         break;
     case BOT_EVENT_LOCAL_RESPONSE_FAILED:
         if (preview_token_matches(runtime, &event->token)) {
@@ -1191,6 +1251,7 @@ static void handle_event(bot_runtime_t *runtime, const bot_event_t *event, uint3
             state->rejected_events++;
             break;
         }
+        if (event->data.session_end.code==BOT_SESSION_END_SLEEP) runtime->manual_sleep=true;
         end_session(runtime, now_ms, SESSION_DISMISSED);
         switch (event->data.session_end.code) {
         case BOT_SESSION_END_PARENT_STOP: strcpy(state->caption, "Mac 已停止本次互动"); break;
@@ -1299,14 +1360,14 @@ static bot_command_result_t handle_command(bot_runtime_t *runtime, const bot_com
     if (state->critical_fault) return BOT_COMMAND_REJECTED_FAULT;
     if (state->settings_open) return BOT_COMMAND_REJECTED_SETTINGS;
     if (!secure_link(runtime)) return BOT_COMMAND_REJECTED_UNTRUSTED;
-    if (!is_active(runtime)) return BOT_COMMAND_REJECTED_PASSIVE;
     const bool reading_image = command->kind == BOT_COMMAND_IMAGE_FAILED &&
         state->reading_token.session_id &&
         command->token.epoch == state->reading_token.epoch &&
         command->token.session_id == state->reading_token.session_id &&
         command->token.turn_id == state->reading_token.turn_id &&
         command->token.focus_generation == state->reading_token.focus_generation &&
-        (state->followup_armed || token_matches(runtime, &command->token, true));
+        (state->reading_retained || state->followup_armed || token_matches(runtime, &command->token, true));
+    if (!is_active(runtime) && !reading_image) return BOT_COMMAND_REJECTED_PASSIVE;
     if (!reading_image && !token_matches(runtime, &command->token, true))
         return BOT_COMMAND_REJECTED_STALE;
     /* Local acknowledgements own their expression/caption and playback. The
@@ -1378,13 +1439,11 @@ static bot_command_result_t handle_command(bot_runtime_t *runtime, const bot_com
     case BOT_COMMAND_PRESENTATION_DONE:
         if (state->utterance_active || state->followup_armed)
             return BOT_COMMAND_REJECTED_INVALID;
-        runtime->reply_failed = false;
-        runtime->failed_reply_count = 0;
         /* The transport and runtime consume separate queues. Its genuine
          * final receipt can arrive while our hardware DONE is still queued.
          * Retain that intent instead of losing it or opening capture early. */
         if (state->playback_id) runtime->presentation_done_pending = true;
-        else arm_followup(runtime, now_ms);
+        else finish_turn(runtime, now_ms);
         break;
     case BOT_COMMAND_REPLY_PRESENT:
     case BOT_COMMAND_REPLY_DONE:
@@ -1426,19 +1485,12 @@ static bot_command_result_t handle_command(bot_runtime_t *runtime, const bot_com
         if (command->kind == BOT_COMMAND_REPLY_PRESENT) {
             runtime->reply_presented = true;
             state->last_interaction_ms = now_ms;
-            if (runtime->remote_audio_done) arm_followup(runtime, now_ms);
+            if (runtime->remote_audio_done) finish_turn(runtime, now_ms);
             break;
         }
         /* Audio completion is a local event. This receipt closes a text-only
          * reply; a remote server cannot declare hardware playback completed. */
-        if (runtime->reply_failed) {
-            /* Both commands can be drained in one step. Keep the failure text
-             * visible after arm_followup clears the old turn's caption. */
-            memcpy(state->reading_notice, state->caption, sizeof(state->reading_notice));
-            runtime->failed_reply_count = 1;
-            if (arm_followup(runtime, now_ms))
-                memcpy(state->caption, state->reading_notice, sizeof(state->caption));
-        } else arm_followup(runtime, now_ms);
+        finish_turn(runtime, now_ms);
         break;
     case BOT_COMMAND_PROGRESS:
         if (state->utterance_active || state->conversation != BOT_CONVERSATION_THINKING)
@@ -1473,7 +1525,7 @@ bot_runtime_config_t bot_runtime_default_config(void)
         .max_events_per_step = 32, .max_commands_per_step = 8,
         .proactive_presence_ms = 1500, .proactive_speech_quiet_ms = 5000,
         .proactive_idle_ms = 60000, .proactive_min_gap_ms = 20U * 60U * 1000U,
-        .allow_audio_uplink = false, .allow_barge_in = false,
+        .allow_audio_uplink = false, .allow_barge_in = false, .automatic_followup = true,
         .voice_settings = bot_voice_default_settings(),
         .focus = attention_manager_default_config()
     };

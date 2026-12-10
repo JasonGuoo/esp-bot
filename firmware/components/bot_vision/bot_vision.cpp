@@ -24,6 +24,7 @@
 
 #include "sdkconfig.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_video_device.h"
@@ -31,6 +32,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "human_face_detect.hpp"
 #include "dl_image_define.hpp"
 #include "packed_pixels.h"
@@ -52,6 +54,9 @@ static const char *TAG = "bot_vision";
 static constexpr unsigned BUFFER_COUNT = 1;
 static constexpr size_t DEVICE_PATH_CAP = 48;
 static std::atomic_flag s_claimed = ATOMIC_FLAG_INIT;
+// Reserve SIMD-compatible DRAM before AEC/model allocations can fragment it.
+static DRAM_ATTR StackType_t s_vision_stack[CONFIG_BOT_VISION_TASK_STACK_BYTES / sizeof(StackType_t)];
+static StaticTask_t s_vision_tcb;
 
 struct bot_vision {
     bot_vision_config_t config{};
@@ -590,6 +595,7 @@ static esp_err_t capture_and_infer(bot_vision_t *v)
 static void vision_task(void *arg)
 {
     auto *v = static_cast<bot_vision_t *>(arg);
+    ESP_LOGI(TAG, "PIE vision stack=%p core=%d (internal DMA RAM required)", (void *)&v, xPortGetCoreID());
     bool paused_reported = false;
     bool recovering = false;
     unsigned consecutive_timeouts = 0;
@@ -775,8 +781,12 @@ extern "C" esp_err_t bot_vision_start(const bot_vision_config_t *config, bot_vis
         s_claimed.clear();
         return ESP_ERR_NO_MEM;
     }
-    if (xTaskCreate(vision_task, "bot_vision", CONFIG_BOT_VISION_TASK_STACK_BYTES,
-                    v, CONFIG_BOT_VISION_TASK_PRIORITY, &v->task) != pdPASS) {
+    // Pinned IDF 6.1 S31 does not yet mark RAM with MALLOC_CAP_SIMD. Its DMA
+    // capability selects internal RAM and excludes RTC RAM, where PIE loads
+    // silently read zero (observed stack 0x2e001f60 with AEC enabled).
+    v->task = xTaskCreateStaticPinnedToCore(vision_task, "bot_vision", sizeof(s_vision_stack),
+                    v, CONFIG_BOT_VISION_TASK_PRIORITY, s_vision_stack, &s_vision_tcb, 1);
+    if (!v->task) {
         vatt_tracker_destroy(v->tracker);
         vSemaphoreDelete(v->done);
         vSemaphoreDelete(v->status_lock);

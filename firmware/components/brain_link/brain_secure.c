@@ -20,6 +20,7 @@
 #include "http_parser.h"
 #include "esp_tls_errors.h"
 #include "peer_path.h"
+#include "turn_handoff.h"
 #include "esp_websocket_client.h"
 #include "freertos/queue.h"
 #include "freertos/idf_additions.h"
@@ -351,10 +352,11 @@ void brain_secure_update(const bot_runtime_snapshot_t *state) {
     }
     if (s.result_valid) {
         if (same(state->reading_token,s.result_token)) s.result_admitted=true;
-        // Admission may lag the WSS callback by one runtime tick. A prepared
-        // follow-up has a new capture token but still owns the previous result.
+        // Admission may lag the WSS callback by one runtime tick. The
+        // admitted result can outlive its capture token.
         if ((s.result_admitted && !same(state->reading_token,s.result_token)) ||
-            (!same(state->token,s.result_token) && !state->followup_armed)) {
+            (!same(state->token,s.result_token) && !state->followup_armed &&
+             !(s.result_admitted && state->reading_retained))) {
             s.result_valid=false;
         }
     }
@@ -1027,7 +1029,12 @@ static void text_message(const char *data,size_t n) {
             if (fresh && (!runtime || (json_token(runtime,&returned) && same(returned,token)))) {
                 cJSON *code=cJSON_GetObjectItemCaseSensitive(root,"code");
                 bot_session_end_code_t why=BOT_SESSION_END_SERVICE_STOPPED;
-                if (!strcmp(event->valuestring,"session.expired")) why=BOT_SESSION_END_EXPIRED;
+                if (!strcmp(event->valuestring,"session.expired")) {
+                    why=BOT_SESSION_END_EXPIRED;
+                    // Sleep is a new token-bound control. Tokenless legacy expiry
+                    // must never become a device instruction.
+                    if (runtime && cJSON_IsString(code) && !strcmp(code->valuestring,"sleep")) why=BOT_SESSION_END_SLEEP;
+                }
                 else if (cJSON_IsString(code) && !strcmp(code->valuestring,"parent_stop")) why=BOT_SESSION_END_PARENT_STOP;
                 else if (cJSON_IsString(code) && (!strcmp(code->valuestring,"memory_changed") ||
                          !strcmp(code->valuestring,"identity_revoked"))) why=BOT_SESSION_END_MEMORY_CHANGED;
@@ -1357,6 +1364,8 @@ static bool playback_event_poll(void) {
         if (event.kind!=BOT_AUDIO_EVENT_PLAYBACK_STARTED) {
             portENTER_CRITICAL(&s_lock);
             if (s.playback_id==event.playback_id) {
+                s.cancel_before_next=brain_handoff_receipt(s.cancel_before_next,true,
+                    event.kind==BOT_AUDIO_EVENT_PLAYBACK_DONE);
                 s.playback_id=0;s.playback_cancel_requested=false;
                 if (s.phase==PLAYING || s.phase==DRAINING || s.phase==PLAYBACK_PENDING)
                     s.phase=managed?COMMITTED:WAIT_NEXT;
@@ -1783,7 +1792,7 @@ static void secure_task(void *unused) {
             if (proactive) snprintf(offer,sizeof(offer),"\"offer_id\":%lu,",(unsigned long)state.proactive_offer_id);
             const char *activation=proactive?"proactive":state.activation==BOT_ACTIVATION_WAKE_WORD?"wake_word":"touch";
             bool spoken=state.spoken_answers && state.audio_supported;
-            snprintf(msg,sizeof(msg),"{\"v\":3,\"type\":\"request\",\"id\":\"%s\",\"method\":\"session.open\",\"payload\":{\"activation\":\"%s\",\"keyword\":\"小呆小呆\",%s\"runtime\":%s,\"output\":{\"version\":1,\"audio\":%s,\"cards\":[\"text\",\"image\"],\"image\":{\"mime\":\"image/jpeg\",\"max_width\":480,\"max_height\":272,\"max_bytes\":65536},\"presentation\":{\"version\":1,\"max_segments\":64,\"max_duration_ms\":120000,\"frame_ack\":true},\"live_turns\":true,\"video\":{\"mime\":\"video/x-motion-jpeg\",\"transport\":\"jpeg_frames\",\"max_width\":480,\"max_height\":272,\"max_frame_bytes\":65536,\"max_fps\":5,\"max_duration_ms\":15000}}}}",id,activation,offer,runtime,spoken?"true":"false");
+            snprintf(msg,sizeof(msg),"{\"v\":3,\"type\":\"request\",\"id\":\"%s\",\"method\":\"session.open\",\"payload\":{\"activation\":\"%s\",\"keyword\":\"小呆小呆\",\"device_control_version\":1,%s\"runtime\":%s,\"output\":{\"version\":1,\"audio\":%s,\"cards\":[\"text\",\"image\"],\"image\":{\"mime\":\"image/jpeg\",\"max_width\":480,\"max_height\":272,\"max_bytes\":65536},\"presentation\":{\"version\":1,\"max_segments\":64,\"max_duration_ms\":120000,\"frame_ack\":true},\"live_turns\":true,\"video\":{\"mime\":\"video/x-motion-jpeg\",\"transport\":\"jpeg_frames\",\"max_width\":480,\"max_height\":272,\"max_frame_bytes\":65536,\"max_fps\":5,\"max_duration_ms\":15000}}}}",id,activation,offer,runtime,spoken?"true":"false");
             portENTER_CRITICAL(&s_lock); s.remote=state.desired;s.session_spoken=spoken;s.cancel_before_next=false;snprintf(s.open_id,sizeof(s.open_id),"%s",id);s.phase=OPENING;portEXIT_CRITICAL(&s_lock);
             if (state.spoken_answers && !state.audio_supported) ESP_LOGW(TAG,"Mac lacks audio.reply.v1; continuing with text/image replies");
             if (!send_text(msg)) fail_operation(state.desired,"Could not open secure session");
@@ -1797,7 +1806,7 @@ static void secure_task(void *unused) {
             /* Runtime invalidates the old turn before publishing the new one. */
             capture_event(state.remote,false);
             plain_close();flush_pcm();
-            if (!(state.phase==WAIT_NEXT && state.followup_armed && !state.cancel_before_next)) {
+            if (brain_handoff_needs_cancel(state.phase==WAIT_NEXT,state.followup_armed,state.cancel_before_next)) {
                 const char *method=state.live_session && state.supplement_turn ? "assistant.supplement" : "assistant.cancel";
                 if (!cancel_request(method,state.remote)) {vTaskDelay(pdMS_TO_TICKS(30));continue;}
             }

@@ -55,6 +55,7 @@ static void post_command(bot_bus_t *bus, bot_runtime_t *runtime, bot_command_t c
 static void test_processing_requires_server_ack(bool failed_followup)
 {
     bot_runtime_config_t config = bot_runtime_default_config();
+    config.automatic_followup = true;
     config.waking_ms = 50;
     config.session_timeout_ms = 1000;
     bot_bus_t bus = {0};
@@ -155,9 +156,10 @@ static void test_processing_requires_server_ack(bool failed_followup)
     bot_runtime_destroy(runtime);
 }
 
-static void test_failed_first_turn_has_visible_bounded_retry(void)
+static void test_failed_first_turn_has_visible_bounded_retry(bool automatic_followup)
 {
     bot_runtime_config_t config = bot_runtime_default_config();
+    config.automatic_followup = automatic_followup;
     config.allow_audio_uplink = true;
     bot_bus_t bus = {0};
     bot_runtime_t *runtime = NULL;
@@ -170,7 +172,7 @@ static void test_failed_first_turn_has_visible_bounded_retry(void)
         .data.link={.connected=true,.authenticated=true,.encrypted=true}});
     post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_TOUCH_WAKE,
         .source=BOT_SOURCE_LOCAL_UI,.observed_ms=1030,.data.touch={.intentional=true}});
-    for (unsigned attempt=0;attempt<2;attempt++) {
+    for (unsigned attempt=0;attempt<(automatic_followup ? 2U : 1U);attempt++) {
         bot_runtime_get_snapshot(runtime, &state);
         const bot_session_token_t token=state.token;
         const uint32_t now=1100+attempt*200;
@@ -186,8 +188,12 @@ static void test_failed_first_turn_has_visible_bounded_retry(void)
         bot_runtime_get_snapshot(runtime, &state);
         assert(strcmp(state.caption,"我没听清，再说一遍好吗？")==0);
         assert(!state.reading_token.session_id && !state.audio_uplink_permitted);
-        if (!attempt) assert(state.followup_armed && state.audio_session_requested);
+        if (automatic_followup && !attempt) assert(state.followup_armed && state.audio_session_requested);
         else assert(!state.followup_armed && !state.audio_session_requested && !state.token.session_id);
+    }
+    if (!automatic_followup) {
+        bot_runtime_destroy(runtime);
+        return;
     }
     /* An intentional new wake owns a fresh retry budget. */
     post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_TOUCH_WAKE,
@@ -340,6 +346,31 @@ static void light_sample(bot_runtime_t *runtime, uint8_t luma, uint32_t now)
 {
     bot_runtime_observe_light(runtime, luma, now, now);
     bot_runtime_step(runtime, now);
+}
+
+static void test_complete_keyword_wakes_dark_and_night_sleep(void)
+{
+    for (unsigned night=0;night<2;night++) {
+        bot_bus_t bus={0};bot_runtime_t *runtime=NULL;bot_runtime_snapshot_t state;
+        assert(bot_runtime_create(&bus,NULL,NULL,NULL,1000,&runtime)==ESP_OK);
+        post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_AUDIO_HEALTH,.source=BOT_SOURCE_AUDIO,
+            .observed_ms=1010,.data.health={.available=true}});
+        post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_WAKE_STATUS,.source=BOT_SOURCE_AUDIO,
+            .observed_ms=1020,.data.wake_status={.status=BOT_WAKE_READY}});
+        if (night) {set_night(&bus,1030,true);bot_runtime_step(runtime,1030);}
+        else for (uint32_t t=2000;t<=33000;t+=1000) light_sample(runtime,0,t);
+        bot_runtime_get_snapshot(runtime,&state);
+        assert(!state.display_awake_requested && !state.audio_session_requested);
+        bot_event_t wake={.kind=BOT_EVENT_WAKE_DETECTED,.source=BOT_SOURCE_AUDIO,
+            .observed_ms=34000,.data.wake={.phrase=BOT_WAKE_PHRASE_NONE}};
+        post_event(&bus,runtime,wake);
+        bot_runtime_get_snapshot(runtime,&state);assert(!state.token.session_id);
+        wake.observed_ms=34020;wake.data.wake.phrase=BOT_WAKE_PHRASE_XIAODAI_XIAODAI;
+        post_event(&bus,runtime,wake);
+        bot_runtime_get_snapshot(runtime,&state);
+        assert(state.token.session_id && state.display_awake_requested && state.audio_session_requested);
+        bot_runtime_destroy(runtime);
+    }
 }
 
 static void test_ambient_sleep_and_recovery(void)
@@ -570,10 +601,33 @@ static void test_wake_response_ownership(void)
         .source = BOT_SOURCE_SYSTEM, .observed_ms = 28020, .token = state.token});
     bot_runtime_get_snapshot(runtime, &state);
     assert(!state.local_response_active && state.audio_session_requested);
+
+    /* A local replay inside the authorized conversation resumes listening. */
+    post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_LOCAL_COMMAND, .source=BOT_SOURCE_AUDIO,
+        .observed_ms=28040, .token=state.token,
+        .data.local_command={.command=BOT_VOICE_COMMAND_REPEAT, .score=.95f}});
+    bot_runtime_get_snapshot(runtime, &state);
+    assert(state.local_response_active && !state.audio_session_requested);
+    done.observed_ms = 28100;
+    done.token = state.token;
+    post_event(&bus, runtime, done);
+    bot_runtime_get_snapshot(runtime, &state);
+    assert(!state.local_response_active && state.token.session_id && state.audio_session_requested);
+
+    wake.observed_ms = 30000;
+    probe.fail_enqueue = true;
+    post_event(&bus, runtime, wake);
+    bot_runtime_get_snapshot(runtime, &state);
+    assert(state.token.session_id && state.audio_session_requested);
+    post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_CAPTURE_OVERFLOW, .source=BOT_SOURCE_AUDIO,
+        .observed_ms=30020, .token=state.token});
+    bot_runtime_get_snapshot(runtime, &state);
+    assert(state.token.session_id && state.audio_session_requested && state.followup_armed &&
+           strstr(state.caption, "没听全") && strstr(state.caption, "完整问题"));
     bot_runtime_destroy(runtime);
 }
 
-static void test_sound_preview_and_offline_commands(void)
+static void test_sound_preview_and_offline_commands(bool automatic_followup)
 {
     bot_bus_t bus = {0};
     bot_runtime_t *runtime = NULL;
@@ -581,7 +635,9 @@ static void test_sound_preview_and_offline_commands(void)
     response_probe_t probe = {0};
     const bot_runtime_ops_t ops = {.apply_state = response_state, .stop_output = cancel_response,
         .play_sound_preview = queue_preview};
-    assert(bot_runtime_create(&bus, NULL, &ops, &probe, 1000, &runtime) == ESP_OK);
+    bot_runtime_config_t config = bot_runtime_default_config();
+    config.automatic_followup = automatic_followup;
+    assert(bot_runtime_create(&bus, &config, &ops, &probe, 1000, &runtime) == ESP_OK);
     post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_AUDIO_HEALTH, .source=BOT_SOURCE_AUDIO,
         .observed_ms=1010, .data.health={.available=true}});
     bot_event_t local = {.kind=BOT_EVENT_LOCAL_COMMAND, .source=BOT_SOURCE_AUDIO, .observed_ms=1020,
@@ -621,37 +677,47 @@ static void test_sound_preview_and_offline_commands(void)
     local.observed_ms = 1120;
     post_event(&bus, runtime, local);
     bot_runtime_get_snapshot(runtime, &state);
-    assert(state.voice_settings.volume_percent == 45 && state.followup_armed);
+    assert(state.voice_settings.volume_percent == 45 && state.followup_armed == automatic_followup);
+    assert(automatic_followup || (!state.audio_session_requested && !state.token.session_id));
     assert(!state.audio_uplink_permitted && state.token.epoch != local.token.epoch);
     local.observed_ms = 1130;
     post_event(&bus, runtime, local); /* the consumed old token cannot execute twice */
     bot_runtime_get_snapshot(runtime, &state);
     assert(state.voice_settings.volume_percent == 45);
+    if (!automatic_followup) {
+        post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_TOUCH_WAKE, .source=BOT_SOURCE_LOCAL_UI,
+            .observed_ms=3500, .data.touch={.intentional=true}});
+        bot_runtime_get_snapshot(runtime, &state);
+        assert(state.token.session_id && state.audio_session_requested);
+    }
     local.token = state.token;
-    local.observed_ms = 1140;
+    local.observed_ms = automatic_followup ? 1140 : 3520;
     local.data.local_command.command = BOT_VOICE_COMMAND_SLEEP;
     post_event(&bus, runtime, local);
-    bot_runtime_step(runtime, 1150);
+    bot_runtime_step(runtime, local.observed_ms + 10);
     bot_runtime_get_snapshot(runtime, &state);
     assert(state.behavior == BOT_BEHAVIOR_SLEEPING && !state.token.session_id);
     assert(!state.display_awake_requested && !state.camera_requested && !state.audio_session_requested);
-    set_night(&bus, 1160, false);
-    bot_runtime_step(runtime, 1160);
+    set_night(&bus, local.observed_ms + 20, false);
+    bot_runtime_step(runtime, local.observed_ms + 20);
     bot_runtime_get_snapshot(runtime, &state);
     assert(state.behavior == BOT_BEHAVIOR_SLEEPING); /* daylight cannot undo explicit sleep */
-    post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_TOUCH_WAKE, .source=BOT_SOURCE_LOCAL_UI,
-        .observed_ms=4000, .data.touch={.intentional=true}});
+    post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_WAKE_STATUS,.source=BOT_SOURCE_AUDIO,
+        .observed_ms=5980,.data.wake_status={.status=BOT_WAKE_READY}});
+    post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_WAKE_DETECTED, .source=BOT_SOURCE_AUDIO,
+        .observed_ms=6000, .data.wake={.phrase=BOT_WAKE_PHRASE_XIAODAI_XIAODAI}});
     bot_runtime_get_snapshot(runtime, &state);
     assert(state.behavior == BOT_BEHAVIOR_WAKING && state.audio_session_requested);
     bot_runtime_destroy(runtime);
 }
 
-static void test_spoken_result_hardware_order(bool hardware_first)
+static void test_spoken_result_hardware_order(bool hardware_first, bool automatic_followup)
 {
     bot_bus_t bus = {0};
     bot_runtime_t *runtime = NULL;
     bot_runtime_snapshot_t state;
     bot_runtime_config_t config = bot_runtime_default_config();
+    config.automatic_followup = automatic_followup;
     config.voice_settings.spoken_answers = true;
     config.allow_audio_uplink = true;
     assert(bot_runtime_create(&bus, &config, NULL, NULL, 1000, &runtime) == ESP_OK);
@@ -696,7 +762,9 @@ static void test_spoken_result_hardware_order(bool hardware_first)
         bot_runtime_step(runtime, 1130);
     }
     bot_runtime_get_snapshot(runtime, &state);
-    assert(state.followup_armed && state.conversation == BOT_CONVERSATION_WAITING);
+    assert(state.followup_armed == automatic_followup);
+    if (automatic_followup) assert(state.conversation == BOT_CONVERSATION_WAITING);
+    else assert(!state.token.session_id && state.reading_retained && !state.audio_session_requested);
     assert(state.token.epoch != token.epoch && !state.audio_uplink_permitted);
     assert(!state.capture_ready && !state.transport_ready);
     assert(state.reading_token.epoch == token.epoch && !strcmp(state.reading_text,"这张图片的说明"));
@@ -710,7 +778,8 @@ static void test_spoken_result_hardware_order(bool hardware_first)
     post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_UTTERANCE_STARTED, .source=BOT_SOURCE_AUDIO,
         .observed_ms=1150, .token=next});
     bot_runtime_get_snapshot(runtime, &state);
-    assert(state.utterance_active && state.token.epoch == next.epoch && state.audio_uplink_permitted);
+    assert(state.token.epoch == next.epoch);
+    assert(state.utterance_active == automatic_followup && state.audio_uplink_permitted == automatic_followup);
     bot_runtime_destroy(runtime);
 }
 
@@ -876,10 +945,13 @@ static void test_settings_close_commits_last_edit(void)
     bot_runtime_destroy(runtime);
 }
 
-static void test_managed_playback_does_not_arm_followup(bool completion_arrives_first)
+static void test_managed_playback_does_not_arm_followup(bool completion_arrives_first, bool automatic_followup)
 {
     bot_bus_t bus={0};bot_runtime_t *runtime=NULL;bot_runtime_snapshot_t state;
-    assert(bot_runtime_create(&bus,NULL,NULL,NULL,1000,&runtime)==ESP_OK);
+    bot_runtime_config_t config = bot_runtime_default_config();
+    config.allow_audio_uplink = true;
+    config.automatic_followup = automatic_followup;
+    assert(bot_runtime_create(&bus,&config,NULL,NULL,1000,&runtime)==ESP_OK);
     post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_AUDIO_HEALTH,.source=BOT_SOURCE_AUDIO,
         .observed_ms=1010,.data.health={.available=true}});
     post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_LINK_STATE,.source=BOT_SOURCE_LINK,
@@ -916,7 +988,32 @@ static void test_managed_playback_does_not_arm_followup(bool completion_arrives_
         bus.has_command=true;bot_runtime_step(runtime,1600);
         bot_runtime_get_snapshot(runtime,&state);
     }
-    assert(state.followup_armed && state.token.epoch!=token.epoch);
+    assert(state.followup_armed == automatic_followup && state.token.epoch != token.epoch);
+    assert(automatic_followup || (!state.token.session_id && !state.audio_session_requested &&
+                                  state.reading_retained && !strcmp(state.reading_text, "正在展示")));
+    if (!automatic_followup) {
+        post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_WAKE_STATUS, .source=BOT_SOURCE_AUDIO,
+            .observed_ms=1700, .data.wake_status={.status=BOT_WAKE_READY}});
+        post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_SOUND_ACTIVITY, .source=BOT_SOURCE_AUDIO,
+            .observed_ms=3500, .data.sound={.speech=true}});
+        post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_UTTERANCE_STARTED, .source=BOT_SOURCE_AUDIO,
+            .token=token, .observed_ms=3510});
+        post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_WAKE_DETECTED, .source=BOT_SOURCE_AUDIO,
+            .observed_ms=3520, .data.wake={.phrase=BOT_WAKE_PHRASE_NONE}});
+        bot_runtime_get_snapshot(runtime, &state);
+        assert(!state.token.session_id && !state.utterance_seen &&
+               !state.audio_session_requested && !state.audio_uplink_permitted);
+        post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_WAKE_DETECTED, .source=BOT_SOURCE_AUDIO,
+            .observed_ms=3600, .data.wake={.phrase=BOT_WAKE_PHRASE_XIAODAI_XIAODAI}});
+        bot_runtime_get_snapshot(runtime, &state);
+        assert(state.token.session_id != token.session_id && state.token.turn_id == 1 &&
+               state.activation == BOT_ACTIVATION_WAKE_WORD &&
+               state.audio_session_requested && !state.audio_uplink_permitted && !state.reading_retained);
+        post_event(&bus, runtime, (bot_event_t){.kind=BOT_EVENT_UTTERANCE_STARTED, .source=BOT_SOURCE_AUDIO,
+            .token=state.token, .observed_ms=3620});
+        bot_runtime_get_snapshot(runtime, &state);
+        assert(state.utterance_seen && state.audio_uplink_permitted);
+    }
     bot_runtime_destroy(runtime);
 }
 
@@ -942,12 +1039,116 @@ static void start_narrated_answer(bot_bus_t *bus, bot_runtime_t *runtime,
            state.conversation == BOT_CONVERSATION_SPEAKING && !state.audio_uplink_permitted);
 }
 
+static void observe_interrupt_barrier(void *context, const bot_runtime_snapshot_t *state)
+{
+    unsigned *barriers=context;
+    if (state->interrupt_accepted && !state->audio_session_requested) {
+        assert(state->token.epoch==state->interrupt_capture.epoch);
+        assert(state->token.turn_id==state->interrupt_capture.turn_id);
+        assert(state->interrupt_playback_id==1 && !state->audio_uplink_permitted);
+        ++*barriers;
+    }
+}
+
+static void test_interrupt_reserves_and_adopts_capture_token(void)
+{
+    bot_bus_t bus={0}; bot_runtime_t *runtime=NULL; bot_runtime_snapshot_t state;
+    bot_runtime_config_t config=bot_runtime_default_config();
+    config.allow_audio_uplink=true; config.allow_barge_in=true;
+    unsigned barriers=0;
+    bot_runtime_ops_t ops={.apply_state=observe_interrupt_barrier};
+    assert(bot_runtime_create(&bus,&config,&ops,&barriers,1000,&runtime)==ESP_OK);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_AUDIO_HEALTH,.source=BOT_SOURCE_AUDIO,
+        .observed_ms=1010,.data.health={.available=true}});
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_LINK_STATE,.source=BOT_SOURCE_LINK,
+        .observed_ms=1020,.data.link={.connected=true,.authenticated=true,.encrypted=true}});
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_TOUCH_WAKE,.source=BOT_SOURCE_LOCAL_UI,
+        .observed_ms=1030,.data.touch={.intentional=true}});
+    bot_runtime_get_snapshot(runtime,&state);
+    bot_session_token_t old=state.token;
+    start_narrated_answer(&bus,runtime,old,1100);
+    bot_runtime_get_snapshot(runtime,&state);
+    bot_session_token_t offered=state.interrupt_capture;
+    assert(offered.session_id==old.session_id && offered.turn_id==old.turn_id+1 &&
+           offered.epoch==old.epoch+1 && !state.interrupt_accepted && !state.audio_uplink_permitted);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_BARGE_IN,.source=BOT_SOURCE_AUDIO,
+        .token=old,.observed_ms=1110,.data.playback={.id=99}});
+    bot_runtime_get_snapshot(runtime,&state);
+    assert(state.token.epoch==old.epoch && !state.interrupt_accepted);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_BARGE_IN,.source=BOT_SOURCE_AUDIO,
+        .token=old,.observed_ms=1120,.data.playback={.id=1}});
+    bot_runtime_get_snapshot(runtime,&state);
+    assert(state.token.epoch==offered.epoch && state.token.turn_id==offered.turn_id &&
+           state.interrupt_accepted && state.supplement_turn &&
+           state.conversation==BOT_CONVERSATION_LISTENING && !state.audio_uplink_permitted);
+    assert(barriers==1);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_PLAYBACK_DONE,.source=BOT_SOURCE_AUDIO,
+        .token=old,.observed_ms=1130,.data.playback={.id=1}});
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_UTTERANCE_STARTED,.source=BOT_SOURCE_AUDIO,
+        .token=offered,.observed_ms=1140});
+    bot_runtime_get_snapshot(runtime,&state);
+    assert(state.interrupt_accepted && state.audio_uplink_permitted);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_LOCAL_STOP,.source=BOT_SOURCE_LOCAL_UI,.observed_ms=1150});
+    bot_runtime_get_snapshot(runtime,&state);
+    assert(!state.interrupt_accepted && !state.interrupt_playback_id && !state.audio_uplink_permitted);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_BARGE_IN,.source=BOT_SOURCE_AUDIO,
+        .token=old,.observed_ms=1160,.data.playback={.id=1}});
+    bot_runtime_get_snapshot(runtime,&state);
+    assert(!state.interrupt_accepted && !state.audio_uplink_permitted);
+    bot_runtime_destroy(runtime);
+}
+
+static void test_default_conversation_keeps_listening_with_answer_visible(void)
+{
+    bot_bus_t bus={0}; bot_runtime_t *runtime=NULL; bot_runtime_snapshot_t state;
+    bot_runtime_config_t config=bot_runtime_default_config();
+    /* Regression for the production default, without a test-only opt-in. */
+    assert(config.automatic_followup);
+    config.allow_audio_uplink=true;
+    assert(bot_runtime_create(&bus,&config,NULL,NULL,1000,&runtime)==ESP_OK);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_AUDIO_HEALTH,.source=BOT_SOURCE_AUDIO,
+        .observed_ms=1010,.data.health={.available=true}});
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_LINK_STATE,.source=BOT_SOURCE_LINK,
+        .observed_ms=1020,.data.link={.connected=true,.authenticated=true,.encrypted=true}});
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_TOUCH_WAKE,.source=BOT_SOURCE_LOCAL_UI,
+        .observed_ms=1030,.data.touch={.intentional=true}});
+    bot_runtime_get_snapshot(runtime,&state);
+    const uint32_t session=state.token.session_id;
+    for (unsigned turn=0;turn<12;turn++) {
+        const uint32_t now=1100+turn*1000;
+        const bot_session_token_t token=state.token;
+        start_narrated_answer(&bus,runtime,token,now);
+        bot_command_t done={.kind=BOT_COMMAND_PRESENTATION_DONE,.token=token,.received_ms=now+20};
+        if (turn%2) post_command(&bus,runtime,done);
+        post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_PLAYBACK_DONE,.source=BOT_SOURCE_AUDIO,
+            .token=token,.observed_ms=now+30,
+            .data.playback={.id=1,.purpose=BOT_PLAYBACK_FINAL,.presentation_managed=true}});
+        if (!(turn%2)) { done.received_ms=now+40; post_command(&bus,runtime,done); }
+        bot_runtime_get_snapshot(runtime,&state);
+        assert(state.followup_armed && state.conversation==BOT_CONVERSATION_WAITING);
+        assert(state.audio_session_requested && !state.audio_uplink_permitted);
+        assert(state.token.session_id==session && state.token.turn_id==token.turn_id+1);
+        assert(state.reading_token.turn_id==token.turn_id && !strcmp(state.reading_text,"回答"));
+        /* The next iteration speaks directly, with no new wake or touch. */
+    }
+    const bot_session_token_t expired=state.token;
+    bot_runtime_step(runtime,12140+config.session_timeout_ms+1);
+    bot_runtime_get_snapshot(runtime,&state);
+    assert(!state.token.session_id && !state.audio_session_requested && !state.audio_uplink_permitted);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_UTTERANCE_STARTED,
+        .source=BOT_SOURCE_AUDIO,.token=expired,.observed_ms=12140+config.session_timeout_ms+2});
+    bot_runtime_get_snapshot(runtime,&state);
+    assert(!state.token.session_id && !state.audio_uplink_permitted);
+    bot_runtime_destroy(runtime);
+}
+
 static void test_retired_presentation_receipts(bool stop, bool end_arrives_first)
 {
     bot_bus_t bus = {0};
     bot_runtime_t *runtime = NULL;
     bot_runtime_snapshot_t state;
     bot_runtime_config_t config = bot_runtime_default_config();
+    config.automatic_followup = true;
     config.allow_audio_uplink = true;
     config.wake_debounce_ms = 50;
     assert(bot_runtime_create(&bus, &config, NULL, NULL, 1000, &runtime) == ESP_OK);
@@ -1067,7 +1268,7 @@ static void test_segment_emotion_is_honoured_while_speaking(void)
     bus.command=(bot_command_t){.kind=BOT_COMMAND_PRESENTATION_DONE,.token=token,.received_ms=2200};
     bus.has_command=true;bot_runtime_step(runtime,2200);
     bot_runtime_get_snapshot(runtime,&state);
-    assert(state.followup_armed && strcmp(state.expression,"laughing")!=0);
+    assert(state.followup_armed && state.audio_session_requested && strcmp(state.expression,"laughing")!=0);
     bot_runtime_destroy(runtime);
 }
 
@@ -1205,8 +1406,36 @@ static void test_touch_gestures_are_contextual(void)
     bot_runtime_destroy(runtime);
 }
 
+static void test_semantic_sleep_is_token_bound_and_keeps_wake(void)
+{
+    bot_bus_t bus={0}; bot_runtime_t *runtime=NULL; bot_runtime_snapshot_t state;
+    bot_runtime_config_t config=bot_runtime_default_config();
+    assert(bot_runtime_create(&bus,&config,NULL,NULL,1000,&runtime)==ESP_OK);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_AUDIO_HEALTH,.source=BOT_SOURCE_AUDIO,.observed_ms=1020,.data.health={.available=true}});
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_TOUCH_WAKE,.source=BOT_SOURCE_LOCAL_UI,.observed_ms=1040,.data.touch={.intentional=true}});
+    bot_runtime_step(runtime,2300);bot_runtime_get_snapshot(runtime,&state);
+    const bot_session_token_t token=state.token;
+    bot_event_t sleep={.kind=BOT_EVENT_SESSION_END,.source=BOT_SOURCE_SYSTEM,.observed_ms=2320,.token=token,.data.session_end={.code=BOT_SESSION_END_SLEEP}};
+    post_event(&bus,runtime,sleep);bot_runtime_get_snapshot(runtime,&state);
+    assert(state.behavior==BOT_BEHAVIOR_SLEEPING && !state.token.session_id);
+    assert(!state.audio_session_requested && !state.audio_uplink_permitted && !state.display_awake_requested && !state.camera_requested);
+    assert(state.audio_available);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_UTTERANCE_STARTED,.source=BOT_SOURCE_AUDIO,.observed_ms=2340,.token=token});
+    set_night(&bus,2360,false);bot_runtime_step(runtime,2360);bot_runtime_get_snapshot(runtime,&state);
+    assert(state.behavior==BOT_BEHAVIOR_SLEEPING && !state.audio_uplink_permitted);
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_WAKE_STATUS,.source=BOT_SOURCE_AUDIO,.observed_ms=4980,.data.wake_status={.status=BOT_WAKE_READY}});
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_WAKE_DETECTED,.source=BOT_SOURCE_AUDIO,.observed_ms=5000,.data.wake={.phrase=BOT_WAKE_PHRASE_XIAODAI_XIAODAI}});
+    bot_runtime_get_snapshot(runtime,&state);assert(state.audio_session_requested && state.token.session_id);
+    const bot_session_token_t fresh=state.token;
+    sleep.observed_ms=5020;post_event(&bus,runtime,sleep);bot_runtime_get_snapshot(runtime,&state);
+    assert(state.token.session_id==fresh.session_id && state.token.epoch==fresh.epoch && state.audio_session_requested);
+    bot_runtime_destroy(runtime);
+}
+
 int main(void)
 {
+    test_interrupt_reserves_and_adopts_capture_token();
+    test_default_conversation_keeps_listening_with_answer_visible();
     test_touch_gestures_are_contextual();
     test_wait_feedback_and_interruption(false,false,false);
     test_wait_feedback_and_interruption(true,false,false);
@@ -1283,8 +1512,10 @@ int main(void)
     bot_runtime_destroy(runtime);
     test_remote_volume_requires_secure_link_and_respects_settings();
     test_settings_close_commits_last_edit();
-    test_managed_playback_does_not_arm_followup(false);
-    test_managed_playback_does_not_arm_followup(true);
+    test_managed_playback_does_not_arm_followup(false, true);
+    test_managed_playback_does_not_arm_followup(true, true);
+    test_managed_playback_does_not_arm_followup(false, false);
+    test_managed_playback_does_not_arm_followup(true, false);
     test_retired_presentation_receipts(false, false);
     test_retired_presentation_receipts(false, true);
     test_retired_presentation_receipts(true, false);
@@ -1292,16 +1523,22 @@ int main(void)
     test_segment_emotion_is_honoured_while_speaking();
     test_processing_requires_server_ack(false);
     test_processing_requires_server_ack(true);
-    test_failed_first_turn_has_visible_bounded_retry();
+    test_failed_first_turn_has_visible_bounded_retry(true);
+    test_failed_first_turn_has_visible_bounded_retry(false);
     test_passive_sound_reactions();
     test_visible_person_reaction_does_not_start_a_session();
     test_conversation_expression_takes_priority_over_near_face();
     test_ambient_sleep_and_recovery();
+    test_complete_keyword_wakes_dark_and_night_sleep();
     test_ambient_session_and_night_priority();
     test_wake_response_ownership();
-    test_sound_preview_and_offline_commands();
-    test_spoken_result_hardware_order(false);
-    test_spoken_result_hardware_order(true);
+    test_semantic_sleep_is_token_bound_and_keeps_wake();
+    test_sound_preview_and_offline_commands(true);
+    test_sound_preview_and_offline_commands(false);
+    test_spoken_result_hardware_order(false, true);
+    test_spoken_result_hardware_order(true, true);
+    test_spoken_result_hardware_order(false, false);
+    test_spoken_result_hardware_order(true, false);
     test_delayed_state_and_sealed_capture();
     test_overflow_recovery_does_not_restore_authority();
     return 0;

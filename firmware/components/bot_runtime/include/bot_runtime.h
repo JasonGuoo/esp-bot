@@ -82,6 +82,11 @@ typedef struct {
     bool utterance_seen;        /* sticky for this token after an accepted VAD START */
     bool local_response_active; /* queued/playing wake acknowledgement; microphone gate closed */
     uint32_t playback_id; /* current local playback operation; zero means none */
+    /* AEC input is stamped with this future token BEFORE capture. Accepting a
+     * matching interruption adopts it; old-turn PCM is never relabelled. */
+    bot_session_token_t interrupt_source, interrupt_capture;
+    uint32_t interrupt_playback_id;
+    bool interrupt_accepted;
     bot_wait_stage_t wait_stage; /* never an output lease or a playback receipt */
     uint32_t wait_started_ms, last_interaction_ms;
     uint32_t rejected_commands, rejected_events;
@@ -89,6 +94,7 @@ typedef struct {
     char caption[BOT_CAPTION_MAX_BYTES + 1];
     /* Last completed visual reply. Its lifetime is independent of microphone permission. */
     bot_session_token_t reading_token;
+    bool reading_retained; /* completed result may still receive its image */
     uint32_t reading_sequence; /* presentation segment generation, zero for legacy */
     char reading_text[BOT_CAPTION_MAX_BYTES + 1];
     /* Terminal notices survive automatic session expiry with the retained reply.
@@ -112,6 +118,8 @@ typedef struct {
     uint32_t proactive_idle_ms, proactive_min_gap_ms;
     bool allow_audio_uplink;
     bool allow_barge_in;
+    /* Default: bounded conversation after explicit wake; idle never auto-wakes. */
+    bool automatic_followup;
     bot_voice_settings_t voice_settings;
     attention_manager_config_t focus;
 } bot_runtime_config_t;

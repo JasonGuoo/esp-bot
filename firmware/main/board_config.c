@@ -5,6 +5,7 @@ bot_board_config_t bot_board_config(const bot_voice_settings_t *loaded_voice)
 {
     bot_board_config_t board = { .runtime = bot_runtime_default_config(), .audio = bot_audio_default_config() };
     if (loaded_voice) board.runtime.voice_settings = *loaded_voice;
+    board.runtime.automatic_followup = true; /* One wake authorizes a bounded conversation. */
     board.runtime.allow_audio_uplink = true; /* runtime still requires authenticated WSS and explicit activation */
 #if CONFIG_BOT_AUDIO_AEC_BARGE_IN
     board.runtime.allow_barge_in = true; /* audio owner still requires live hardware reference gates */
@@ -29,7 +30,8 @@ bot_audio_session_plan_t bot_audio_session_options_from_state(const bot_audio_se
         /* No pending network utterance exists when the Mac is offline. Keep
          * local commands enabled without an irrelevant 800 ms overflow limit. */
         .retain_start = listening && state->audio_session_requested && mac_session_possible,
-        .waiting_for_followup = state->followup_armed,
+        .require_onset_energy = state->followup_armed ||
+            (state->activation == BOT_ACTIVATION_WAKE_WORD && !state->supplement_turn),
         .local_commands = listening && state->audio_session_requested,
         .allow_wait_supplement = state->live_turns && waiting_for_reply,
         .stop_only = state->audio_session_requested && !state->playback_id && waiting_for_reply,

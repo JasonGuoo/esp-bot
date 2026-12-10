@@ -63,3 +63,17 @@ These changes are source-only as of 2026-11-13. No build, tests, lint, flashing,
 hardware interaction, model calls or CI were run for this correction.
 
 `lan_link` responses and events are bound to a connection generation and are dropped across reconnect. Enqueue errors remain explicit. The original source delivery was unbuilt; the first local build and hardware bring-up are recorded separately in [the bring-up log](../../../docs/board-bringup-2026-11-06.md). No CI is used. See also [integration guide](../../../docs/local-runtime.md).
+
+### Interrupted playback and immediate input retry
+
+A matching cancelled/failed hardware playback receipt latches
+`cancel_before_next`. A prefix-loss retry can already have set
+`followup_armed`, but it must still send the old-turn cancellation before the
+next `audio.begin`. Only ordinary finished playback may use the prepared
+follow-up shortcut. Late success cannot clear a pending cancellation; stale
+playback receipts remain rejected by the exact lease check.
+
+Regression: `brain_link/test_turn_handoff`; protocol twin:
+`./tools/check-tla-twins.sh protocol/PlaybackRetry`. The regression preserves the
+2026-12-05 physical sequence that previously produced repeated `session_busy`.
+It does not validate acoustic echo separation.

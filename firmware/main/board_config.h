@@ -21,6 +21,8 @@ typedef struct {
     bool utterance_active, audio_uplink_permitted, brain_uplink;
     bool link_connected, link_authenticated, link_encrypted;
     bool audio_session_requested, followup_armed;
+    bot_activation_t activation;
+    bool supplement_turn;
     uint32_t playback_id;
     bool live_turns;
     bool proactive_active;

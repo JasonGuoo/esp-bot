@@ -558,6 +558,12 @@ static bool set_voice_theme(void *context, const char *theme) {
 static void apply_audio_session(app_t *app, const bot_runtime_snapshot_t *state) {
     if (!app->audio) return;
     bot_audio_token_t token = audio_token(state->token);
+    const bot_audio_token_t interrupt_source = audio_token(state->interrupt_source);
+    const bot_audio_token_t interrupt_capture = audio_token(state->interrupt_capture);
+    bot_audio_set_interrupt(app->audio,
+        state->interrupt_playback_id ? &interrupt_source : NULL,
+        state->interrupt_playback_id ? &interrupt_capture : NULL,
+        state->interrupt_playback_id, state->interrupt_accepted);
     const bot_audio_session_state_t input = {
         .conversation = state->conversation,
         .utterance_active = state->utterance_active,
@@ -567,6 +573,8 @@ static void apply_audio_session(app_t *app, const bot_runtime_snapshot_t *state)
         .link_authenticated = state->link_authenticated,
         .link_encrypted = state->link_encrypted,
         .audio_session_requested = state->audio_session_requested,
+        .activation = state->activation,
+        .supplement_turn = state->supplement_turn,
         .followup_armed = state->followup_armed,
         .playback_id = state->playback_id,
         .live_turns = brain_secure_live_turns(),
@@ -1000,14 +1008,14 @@ static void reconcile(app_t *app, uint32_t now_ms) {
                 if (!*status && s->conversation==BOT_CONVERSATION_THINKING) status="正在处理";
             }
             face_set_result_status(app->face,status,s->image_notice);
-            if (!same_runtime_token(s->reading_token,s->token) && !s->followup_armed)
+            if (!same_runtime_token(s->reading_token,s->token) && !s->followup_armed && !s->reading_retained)
                 clear_display_receipts(app);
         }
         bot_display_image_t image;
         if (brain_secure_take_image(&image)) {
             bool current=showing_result && same_runtime_token(image.token,s->reading_token) &&
                 image.presentation_sequence == s->reading_sequence &&
-                (s->followup_armed || same_runtime_token(image.token,s->token));
+                (s->reading_retained || s->followup_armed || same_runtime_token(image.token,s->token));
             if (current && face_set_result_image(app->face,image.pixels,image.width,image.height)) {
                 app->image_token=image.token;
                 app->image_sequence=image.presentation_sequence;
@@ -1082,6 +1090,11 @@ static void reconcile(app_t *app, uint32_t now_ms) {
             ESP_LOGI(TAG, "audio stack_free capture=%lu output=%lu wake_reply=%lu onset_buffer=%d",
                      (unsigned long)audio.capture_stack_free, (unsigned long)audio.playback_stack_free,
                      (unsigned long)bot_response_player_stack_free(app->response_player), audio.start_buffer_available);
+            ESP_LOGI(TAG, "audio aec=%d reference=(valid:%d peak:%u frames:%llu rejected:%llu) barge=(armed:%d detected:%llu) echo_blocked=%d",
+                     audio.aec_available, audio.playback_reference_valid, audio.playback_reference_peak,
+                     (unsigned long long)audio.playback_reference_frames,
+                     (unsigned long long)audio.playback_reference_rejections, audio.automatic_barge_in,
+                     (unsigned long long)audio.barge_in_detections, audio.self_playback_blocked);
             ESP_LOGI(TAG, "audio_capture=%llu afe_frames=%llu afe_errors=%llu vad=%d mic_peaks=(%u,%u) means=(%u,%u) noise=%u active=%d speech=%d doa=%d valid=%d az=%.1f quality=%.1f sound_events=%llu estimates=%llu uplink=%d",
                      (unsigned long long)audio.capture_frames, (unsigned long long)audio.afe_frames,
                      (unsigned long long)audio.afe_errors, audio.vad_available,

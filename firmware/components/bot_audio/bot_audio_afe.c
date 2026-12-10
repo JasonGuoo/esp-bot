@@ -120,17 +120,20 @@ esp_err_t bot_audio_afe_open(bot_audio_afe_t *afe, const char *label, const char
     }
     if (selected) snprintf(afe->model_name, sizeof(afe->model_name), "%s", selected);
 
-    /* Official GMF aec_rec/sdkconfig.defaults.esp32s31 uses MRMN:
-     * microphone, ES8389 DAC reference, microphone, unused. All four samples
-     * share one hardware TDM frame. No software playback FIFO is used as ref. */
-    afe_config_t *cfg = afe_config_init(reference_input ? "MRMN" : "M", afe->models,
-                                       AFE_TYPE_SR, AFE_MODE_LOW_COST);
+    /* Board TDM is microphone, ES8389 DAC reference, microphone, unused.
+     * With SE disabled, FD processes only mic 0 plus its hardware reference;
+     * mic 2 remains available to the raw stereo direction estimator. */
+    afe_config_t *cfg = afe_config_init(reference_input ? "MRNN" : "M", afe->models,
+                                       reference_input ? AFE_TYPE_FD : AFE_TYPE_SR, AFE_MODE_LOW_COST);
     if (!cfg) {
         afe->wake_status = BOT_AUDIO_WAKE_UNAVAILABLE;
         reason(afe, "Official AFE configuration allocation failed");
         return ESP_ERR_NO_MEM;
     }
     cfg->aec_init = reference_input;
+    /* SR_LOW_COST is linear-only; its residual triggered self-interruption on
+     * the S31. Official FD mode adds nonlinear echo suppression for dialogue. */
+    if (reference_input) cfg->aec_mode = AEC_MODE_FD_LOW_COST;
     cfg->se_init = false;
     cfg->ns_init = false;
     cfg->ns_model_name = NULL;
@@ -148,7 +151,7 @@ esp_err_t bot_audio_afe_open(bot_audio_afe_t *afe, const char *label, const char
     /* Use the official bounded WebRTC AGC for the relatively quiet codec
      * signal feeding MultiNet/ASR. VAD energy metadata remains pre-AGC.
      * No WakeNet model/reference or separate microphone owner is introduced. */
-    cfg->agc_init = true;
+    cfg->agc_init = !reference_input; /* Preserve native FD frame timing; SR uses WebRTC AGC. */
     cfg->agc_mode = AFE_AGC_MODE_WEBRTC;
     cfg->agc_compression_gain_db = 12;
     cfg->agc_target_level_dbfs = 9;
@@ -164,7 +167,8 @@ esp_err_t bot_audio_afe_open(bot_audio_afe_t *afe, const char *label, const char
     cfg->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
 
     afe_config_t *checked = afe_config_check(cfg);
-    if (!checked || checked->aec_init != reference_input || checked->wakenet_init != (selected != NULL) ||
+    if (!checked || checked->aec_init != reference_input ||
+        (reference_input && (checked->aec_mode != AEC_MODE_FD_LOW_COST || checked->afe_type != AFE_TYPE_FD)) || checked->wakenet_init != (selected != NULL) ||
         (selected && (!checked->wakenet_model_name ||
                       strcmp(checked->wakenet_model_name, selected) != 0 ||
                       checked->wakenet_model_name_2 != NULL))) {
@@ -173,6 +177,8 @@ esp_err_t bot_audio_afe_open(bot_audio_afe_t *afe, const char *label, const char
         afe->wake_status = BOT_AUDIO_WAKE_UNAVAILABLE;
         return ESP_ERR_INVALID_STATE;
     }
+    ESP_LOGI("bot_audio", "AFE profile type=%d mode=%d linear_gain=%.2f",
+             checked->afe_type, checked->aec_mode, (double)checked->afe_linear_gain);
     afe->iface = esp_afe_handle_from_config(checked);
     ESP_LOGI("bot_audio", "AFE ring=%d frames, VAD onset history=%d+%d ms",
              checked->afe_ringbuf_size, checked->vad_min_speech_ms, checked->vad_delay_ms);

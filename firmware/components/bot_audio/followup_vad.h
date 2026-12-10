@@ -18,9 +18,9 @@ static inline bool bot_audio_pcm_speech_energy(const int16_t *pcm, size_t count)
 }
 
 static inline bool bot_audio_speech_frame(bool vad_speech, bool onset_energy,
-                                          bool waiting_for_followup, bool already_speaking)
+                                          bool require_onset_energy, bool already_speaking)
 {
-    /* Only a follow-up onset needs raw energy at the Mac ASR's -42 dBFS
-     * gate. Once started, retain soft syllables and normal VAD end timing. */
-    return vad_speech && (!waiting_for_followup || already_speaking || onset_energy);
+    /* Match the Mac ASR activity floor for gated onsets. Once speech starts,
+     * retain soft syllables and let VAD end the utterance. */
+    return vad_speech && (!require_onset_energy || already_speaking || onset_energy);
 }

@@ -99,7 +99,9 @@ int main(void)
     bot_runtime_t *runtime = NULL;
     // The production board path, so a default change shows up in scenarios.
     const bot_board_config_t board = bot_board_config(NULL);
-    const bot_runtime_config_t config = board.runtime;
+    bot_runtime_config_t config = board.runtime;
+    const char *followup = getenv("ESPBOT_SIM_AUTOMATIC_FOLLOWUP");
+    if (followup) config.automatic_followup = !strcmp(followup, "1");
     uint32_t now = 1000;
     if (bot_runtime_create(&bus, &config, NULL, NULL, now, &runtime) != ESP_OK) return 1;
     bot_session_token_t thinking_token = {0};
@@ -147,6 +149,9 @@ int main(void)
         } else if (!strcmp(line,"audio-ready")) {
             event.kind=BOT_EVENT_AUDIO_HEALTH; event.source=BOT_SOURCE_AUDIO;
             event.data.health.available=true;
+        } else if (!strcmp(line,"wake-ready")) {
+            event.kind=BOT_EVENT_WAKE_STATUS; event.source=BOT_SOURCE_AUDIO;
+            event.data.wake_status.status=BOT_WAKE_READY;
         } else if (!strcmp(line,"link") || !strcmp(line,"disconnect")) {
             event.kind=BOT_EVENT_LINK_STATE; event.source=BOT_SOURCE_LINK;
             bool connected=!strcmp(line,"link");
@@ -154,6 +159,10 @@ int main(void)
         } else if (!strcmp(line,"onset") || !strcmp(line,"end")) {
             event.kind=!strcmp(line,"onset") ? BOT_EVENT_UTTERANCE_STARTED : BOT_EVENT_UTTERANCE_ENDED;
             event.source=BOT_SOURCE_AUDIO;
+        } else if (!strcmp(line,"server-sleep") || !strcmp(line,"stale-server-sleep")) {
+            event.kind=BOT_EVENT_SESSION_END;event.source=BOT_SOURCE_SYSTEM;
+            event.data.session_end.code=BOT_SESSION_END_SLEEP;
+            if (!strcmp(line,"stale-server-sleep")) event.token=thinking_token;
         } else if (!strcmp(line,"stop")) {
             bus.signals=(bot_bus_signals_t){.local_stop=true,.observed_ms=now};
         } else if (!strcmp(line,"thinking") || !strncmp(line,"reply ",6)) {

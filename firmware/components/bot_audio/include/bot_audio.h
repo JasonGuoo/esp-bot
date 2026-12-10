@@ -126,7 +126,7 @@ typedef struct {
 typedef struct {
     bool deliver_pcm;             /* current authenticated transport is ready */
     bool retain_start;            /* explicit post-wake, same-token RAM capture */
-    bool waiting_for_followup;    /* stricter VAD onset; no implicit token change */
+    bool require_onset_energy;   /* VAD onset needs recent raw energy under this lease */
     bool local_commands;          /* fixed local commands only in an active listening session */
     bool allow_wait_supplement;  /* negotiated local control while the speaker is idle */
     bool stop_only;               /* submitted/quiet wait: local keyword only, never VAD or PCM */
@@ -232,6 +232,10 @@ esp_err_t bot_audio_set_session(bot_audio_t *audio, const bot_audio_token_t *tok
  * Calls are nonblocking and idempotent; runtime is the sole permission owner. */
 esp_err_t bot_audio_set_session_ex(bot_audio_t *audio, const bot_audio_token_t *token,
                                    const bot_audio_session_options_t *options);
+/** Runtime-issued future capture lease for AEC interruption. NULL revokes it.
+ * accepted may adopt only a locally detected matching playback interruption. */
+void bot_audio_set_interrupt(bot_audio_t *audio, const bot_audio_token_t *source,
+                             const bot_audio_token_t *capture, uint32_t playback_id, bool accepted);
 
 /** Queue settings for the capture owner, including before start. Does no
  * codec/model I/O on the caller. Identical requests remain idempotent on error.

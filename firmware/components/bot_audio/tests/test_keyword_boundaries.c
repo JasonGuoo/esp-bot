@@ -6,12 +6,14 @@
 #include <stdio.h>
 
 static unsigned frames, cleans, detect_at = 40;
+static int16_t observed[64];
 static esp_mn_results_t result = { .state = ESP_MN_STATE_DETECTED, .num = 1,
     .command_id = {1}, .phrase_id = {42}, .prob = {0.95f} };
 int64_t esp_timer_get_time(void) { static int64_t clock; return ++clock; }
 static void clean(model_iface_data_t *data) { (void)data; frames = 0; ++cleans; }
 static esp_mn_state_t detect(model_iface_data_t *data, int16_t *samples) {
-    (void)data; (void)samples;
+    (void)data;
+    if (frames < 64) observed[frames] = samples[0];
     return ++frames >= detect_at ? ESP_MN_STATE_DETECTED : ESP_MN_STATE_DETECTING;
 }
 static esp_mn_results_t *results(model_iface_data_t *data) { (void)data; return &result; }
@@ -60,6 +62,31 @@ int main(void) {
     assert(bot_audio_keyword_detect(&keyword, pcm, 512, -20.0f, true, true) == 0);
     result.command_id[0] = 999;
     assert(bot_audio_keyword_detect(&keyword, pcm, 512, -20.0f, true, true) == 0);
+    /* Sleep/idle silence cannot start a 3-second native window. Onset is
+     * delivered exactly once before the current AFE frame, not dropped or
+     * replayed at every speech frame. Exercise the real production adapter. */
+    bot_audio_keyword_reset(&keyword);
+    detect_at = 3; result.command_id[0] = 1;
+    int16_t onset[1024], current[512];
+    for (unsigned i=0;i<1024;i++) onset[i]=6;
+    for (unsigned i=0;i<512;i++) current[i]=9;
+    for (unsigned i=0;i<400;i++)
+        assert(!bot_audio_keyword_detect_afe(&keyword,current,512,NULL,0,-55,false,true));
+    assert(frames == 0);
+    assert(bot_audio_keyword_detect_afe(&keyword,current,512,onset,1024,-30,true,true)==1);
+    assert(observed[0]==6 && observed[1]==6 && observed[2]==9);
+    detect_at=40;
+    assert(!bot_audio_keyword_detect_afe(&keyword,current,512,onset,1024,-30,true,true));
+    assert(frames==3);
+    assert(!bot_audio_keyword_detect_afe(&keyword,current,512,onset,1024,-30,true,true));
+    assert(frames==4); /* repeated cache metadata does not duplicate syllables */
+    assert(!bot_audio_keyword_detect_afe(&keyword,current,512,NULL,0,-55,false,true));
+    assert(frames==0);
+    assert(!bot_audio_keyword_detect_afe(&keyword,current,512,onset,1024,-30,true,false));
+    assert(frames==0);
+    assert(!bot_audio_keyword_detect_afe(&keyword,current,512,NULL,1,-30,true,true));
+    assert(!bot_audio_keyword_detect_afe(&keyword,current,512,onset,8193,-30,true,true));
+    assert(frames==0);
     puts("PASS keyword frame retention, VAD boundaries, permission closure and invalid energy");
     return 0;
 }

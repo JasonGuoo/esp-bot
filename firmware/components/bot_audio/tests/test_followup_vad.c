@@ -23,8 +23,14 @@ int main(void)
     assert(bot_audio_pcm_speech_energy(above, 2));
     assert(bot_audio_pcm_speech_energy(loud, 2));
 
-    /* After a reply, simulate quiet room noise, speech onset, a soft suffix
-     * and the end of the utterance. A VAD decision alone cannot start it. */
+    /* Immediately after a spoken wake, AGC can make room noise look like an
+     * utterance. Leave that wake available for the user's real question. */
+    assert(!bot_audio_speech_frame(true, bot_audio_pcm_speech_energy(quiet, 4), true, false));
+    assert(!bot_audio_speech_frame(true, bot_audio_pcm_speech_energy(below, 2), true, false));
+    assert(bot_audio_speech_frame(true, bot_audio_pcm_speech_energy(above, 2), true, false));
+
+    /* The same gate protects a compatibility follow-up. Once speech starts,
+     * preserve a soft suffix and the original VAD end timing. */
     bool speaking = false;
     assert(!bot_audio_speech_frame(true, false, true, speaking));
     assert(!bot_audio_speech_frame(false, true, true, speaking));
