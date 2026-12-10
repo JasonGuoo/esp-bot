@@ -18,6 +18,7 @@ pub mod health;
 pub mod net;
 pub mod sse;
 pub mod splitter;
+pub mod tools;
 
 pub use crate::codex::{CodexEngine, CodexWarmup, InputStats, InterruptStats, SteerStats, TurnText};
 pub use crate::config::{BargeIn, CodexConfig, Config, EngineMode, GrokBotDelegate, Route, DEFAULT_WORKSPACE_ROOT};

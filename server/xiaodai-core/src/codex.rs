@@ -405,6 +405,12 @@ async fn reader_loop(
         let id = v.get("id").filter(|i| !i.is_null()).cloned();
         match (method, id) {
             (Some(m), Some(id)) => {
+                if m=="item/tool/call" {
+                    if let Some(tx)=v["params"]["threadId"].as_str().and_then(|tid|subs.lock().ok()?.get(tid).cloned()) {
+                        if tx.try_send(v.clone()).is_err(){*failure.lock().unwrap()=Some("codex tool queue overflow");break;}
+                        continue;
+                    }
+                }
                 let (res, note) = policy.handle(m, &v["params"], &file_items);
                 {let mut entries=audit.lock().unwrap();if entries.len()==128{entries.remove(0);}entries.push(note);}
                 let msg = match res {
@@ -856,6 +862,11 @@ pub fn default_codex_binary() -> PathBuf {
 /// the Grok Bot MCP server when delegation is enabled. ~/.codex/config.toml is never modified.
 pub fn child_overrides(cfg: &CodexConfig) -> Vec<String> {
     let mut args = if cfg.lean { lean_overrides() } else { Vec::new() };
+    if cfg.companion_tools {
+        for setting in ["web_search=\"live\"","features.shell_tool=false","features.apply_patch_freeform=false"] {
+            args.extend(["-c".into(),setting.into()]);
+        }
+    }
     args.extend(cfg.grok_bot.codex_overrides());
     args
 }
@@ -1328,7 +1339,7 @@ impl CodexEngine {
             "effort": effort,
             "cwd": root,
             "approvalPolicy": "never",
-            "sandboxPolicy": { "type": "workspaceWrite", "writableRoots": [root], "networkAccess": cfg.network_access },
+            "sandboxPolicy": if cfg.companion_tools {json!({"type":"readOnly","networkAccess":cfg.network_access})} else {json!({ "type": "workspaceWrite", "writableRoots": [root], "networkAccess": cfg.network_access })},
         });
         if let Some(t) = &cfg.service_tier {
             p["serviceTier"] = json!(t);
@@ -1343,12 +1354,13 @@ impl CodexEngine {
         let root = self.inner.policy.root().display().to_string();
         let mut p = json!({
             "cwd": root,
-            "sandbox": "workspace-write",
+            "sandbox": if cfg.companion_tools {"read-only"}else{"workspace-write"},
             "approvalPolicy": "never",
             "ephemeral": true,
             "model": model,
             "developerInstructions": self.developer_instructions(),
         });
+        if !cfg.dynamic_tools.is_empty(){p["dynamicTools"]=json!(cfg.dynamic_tools);}
         if let Some(t) = &cfg.service_tier {
             p["serviceTier"] = json!(t);
         }
@@ -1665,6 +1677,7 @@ async fn run_turn(
     // retires a pre-steer item; a subsequent visible delta may reopen it at
     // its observed byte offset, so only a proven continuous suffix is spoken.
     let mut agent_text: HashMap<String, (String, Option<usize>)> = HashMap::new();
+    let mut host_tool_calls=0usize;
 
     let send_interrupt = |conn: &Arc<RpcConn>| {
         let c = conn.clone();
@@ -1824,6 +1837,17 @@ async fn run_turn(
         // late terminal from an interrupted turn on this thread must not end
         // the next question (nor a terminal with no identifiable turn).
         let notification_turn = v["params"]["turnId"].as_str().or_else(|| v["params"]["turn"]["id"].as_str());
+        if method=="item/tool/call" {
+            host_tool_calls+=1;
+            let request=crate::tools::ToolRequest::new(&v["params"],v["id"].clone(),conn.out.clone(),act.effective_cancel());
+            let supported=inner.as_ref().is_some_and(|i|i.cfg.dynamic_tools.iter().any(|t|t["name"].as_str()==Some(request.name.as_str())));
+            let sink=act.sink.lock().unwrap();
+            if notification_turn!=Some(turn_id.as_str()) || !output_visible(&act,cancelled_at.is_none()&&!act.interrupt.is_cancelled()&&!sink.cancel.is_cancelled())
+                || !supported || host_tool_calls>16 || request.arguments.to_string().len()>4096 {
+                request.respond(json!({"stage":"unavailable","code":"stale_or_unsupported_tool"}),false);
+            } else {sink.send(AttemptMsg::Tool(request));}
+            continue;
+        }
         if notification_turn.is_some_and(|t| t != turn_id)
             || (method == "turn/completed" && v["params"]["turn"]["id"].as_str() != Some(turn_id.as_str())) {
             continue;
@@ -1832,6 +1856,13 @@ async fn run_turn(
         // lock). State advancement and publication must use the same owner.
         let sink = act.sink.lock().unwrap();
         let live = cancelled_at.is_none() && !act.interrupt.is_cancelled() && !sink.cancel.is_cancelled();
+        if matches!(method,"item/started"|"item/completed") && v["params"]["item"]["type"]=="webSearch"
+            && notification_turn==Some(turn_id.as_str()) && output_visible(&act,live) {
+            let item=&v["params"]["item"];
+            let evidence=json!({"tool":"web_search","phase":if method=="item/started"{"started"}else{"completed"},
+                "id":item["id"],"action":item["action"],"query":item["query"]});
+            if evidence.to_string().len()<=8192 {sink.send(AttemptMsg::ToolEvidence(evidence));}
+        }
         match method {
             "item/started" => {
                 if v["params"]["item"]["type"] == "userMessage" && user_message_clears_pending(

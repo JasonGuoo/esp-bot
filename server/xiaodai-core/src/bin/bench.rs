@@ -388,6 +388,8 @@ async fn workspace_test(c: &Core) {
 
 fn print_event(ev: &Event) {
     match ev {
+        Event::Tool(request) => println!("  [host tool {} requires an application executor]", request.name),
+        Event::ToolEvidence(value) => println!("  [tool evidence {value}]"),
         Event::FirstToken { route, ms } => println!("  [first token {ms} ms via {route}]"),
         Event::Sentence { index, text, ms } => println!("  #{index} ({ms} ms) {text}"),
         Event::Done { timings, .. } => println!(
@@ -617,6 +619,8 @@ async fn delegate_bench(core: &Core) {
     let mut answer = String::new();
     while let Some(ev) = turn.next().await {
         match ev {
+            Event::Tool(request) => { request.respond(serde_json::json!({"code":"no_host_executor"}), false); },
+            Event::ToolEvidence(value) => println!("  [tool evidence {value}]"),
             Event::FirstToken { ms, .. } => println!("  first text at {ms} ms"),
             Event::Sentence { text, ms, .. } => println!("  [{ms} ms] {text}"),
             Event::Done { text, timings } => { answer = text; println!("  done: total {} ms", timings.total_ms); break; }

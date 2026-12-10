@@ -40,6 +40,20 @@ impl SentenceSplitter {
         let mut last_soft: Option<usize> = None;
         while let Some((i, c)) = chars.next() {
             count += 1;
+            // Links are display metadata, not spoken URL syllables. Keep one
+            // intact across deltas so punctuation/length cannot split its URL.
+            if c=='[' {
+                let tail=&self.buf[i+1..];
+                if let Some(label_end)=tail.find("](") {
+                    if let Some(url_end)=tail[label_end+2..].find(')') {
+                        let end=i+1+label_end+2+url_end+1;
+                        while chars.peek().is_some_and(|(j,_)|*j<end){chars.next();}
+                        count+=tail[..label_end].chars().count();
+                        continue;
+                    }
+                }
+                return None; // flush handles a malformed/unclosed label safely.
+            }
             if HARD.contains(&c) {
                 let mut end = i + c.len_utf8();
                 // Attach trailing closers / repeated punctuation: 。」  ！？  ?!
@@ -81,13 +95,29 @@ pub fn has_visible(s: &str) -> bool {
 }
 
 fn clean(s: &str) -> Option<String> {
-    let t: String = s.chars().filter(|c| !matches!(c, '*' | '#' | '`') && !is_invisible(*c)).collect();
+    let t=speech_text(s);
     let t = t.trim();
     if t.chars().all(|c| CLOSERS.contains(&c) || SOFT.contains(&c) || c.is_whitespace()) {
         None
     } else {
         Some(t.to_owned())
     }
+}
+
+/// Preserve readable link labels; raw source URLs remain in Event::Done.
+pub fn speech_text(s:&str)->String {
+    let mut out=String::new();let mut rest=s;
+    while let Some(start)=rest.find('[') {
+        out.push_str(&rest[..start]);let tail=&rest[start+1..];
+        if let Some(label_end)=tail.find("](") {
+            if let Some(url_end)=tail[label_end+2..].find(')') {
+                out.push_str(&tail[..label_end]);rest=&tail[label_end+2+url_end+1..];continue;
+            }
+        }
+        out.push('[');rest=tail;
+    }
+    out.push_str(rest);
+    out.chars().filter(|c|!matches!(c,'*'|'#'|'`')&&!is_invisible(*c)).collect::<String>()
 }
 
 #[cfg(test)]
@@ -149,5 +179,20 @@ mod tests {
     #[test]
     fn strips_markdown_and_empty_fragments() {
         assert_eq!(run(&["**好的**。\n\n", "。"]), vec!["好的。"]);
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    #[test]
+    fn links_split_across_every_delta_never_speak_or_break_the_url(){
+        let input="来源是[官方文档](https://docs.example.org/a-very-long-path?q=hello)。接下来聊。";
+        for split in input.char_indices().map(|(i,_)|i) {
+            let mut s=SentenceSplitter::new(20);let mut parts=s.push(&input[..split]);parts.extend(s.push(&input[split..]));parts.extend(s.flush());
+            assert_eq!(parts.concat(),"来源是官方文档。接下来聊。","at byte {split}");
+        }
+        assert_eq!(speech_text(input),"来源是官方文档。接下来聊。");
+        assert_eq!(speech_text("[普通文字]"),"[普通文字]");
     }
 }

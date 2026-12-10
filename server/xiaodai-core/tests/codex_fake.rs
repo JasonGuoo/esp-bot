@@ -218,6 +218,12 @@ async fn fake_server(io: tokio::io::DuplexStream, opts: FakeOpts, log: Arc<FakeL
                     let luna = log2.luna.load(Ordering::SeqCst);
                     let text = match luna { 1 => "fail".to_string(), 2 => "slow".to_string(), _ => text };
                     match text.as_str() {
+                        "native-search" => {
+                            out.send(note("item/started",json!({"item":{"id":"search-1","type":"webSearch","query":"official source"}}))).ok();
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                            out.send(note("item/completed",json!({"item":{"id":"search-1","type":"webSearch","query":"official source","action":{"type":"search","query":"official source"}}}))).ok();
+                            out.send(delta("检索后才给出的回答。" )).ok();out.send(done("completed")).ok();
+                        },
                         "steerable" | "steerable-final-only" => {
                             let mut old_text = String::new();
                             for i in 0..300 {
@@ -1249,4 +1255,16 @@ async fn a_known_thread_gets_the_delta_and_a_new_thread_the_full_context() {
     collect_messages(&c, ask("三")).await;
     assert!(text(base + 2).starts_with("CTX-FULL"), "a replacement thread needs everything: {}", text(base + 2));
     assert_eq!(c.codex().input_stats().submitted, 3);
+}
+
+#[tokio::test]
+async fn native_search_commits_luna_before_text_and_preserves_evidence(){
+    let (base,hits)=spawn_http(0,&["没有检索的抢答。"] ).await;
+    let (core,_)=policy_core(vec![named_route("http-a",&base)],80,false);
+    core.warmup_codex().await;
+    let events=collect(&core,"native-search").await;
+    assert_eq!(hits.load(Ordering::SeqCst),0,"HTTP must not race a search already in progress");
+    assert!(events.iter().any(|e|matches!(e,Event::ToolEvidence(v) if v["phase"]=="completed")));
+    let t=done_timings(&events);assert_eq!(t.engine.as_deref(),Some("codex"));assert!(t.first_token_ms.is_some());
+    assert!(matches!(events.last(),Some(Event::Done{text,..}) if text=="检索后才给出的回答。"));
 }

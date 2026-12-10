@@ -216,6 +216,12 @@ pub struct CodexConfig {
     pub lean: bool,
     /// Sandbox network access inside the workspace.
     pub network_access: bool,
+    /// Host-owned typed tools, registered using the official app-server API.
+    #[serde(default)]
+    pub dynamic_tools: Vec<serde_json::Value>,
+    /// Companion mode: native live search, no shell or file mutation tools.
+    #[serde(default)]
+    pub companion_tools: bool,
     /// After the child dies / init fails, wait this long before trying to respawn.
     pub respawn_backoff_ms: u64,
     /// Let Luna hand heavier work to Grok Bot (MCP server + CLI in ~/grok-bot).
@@ -336,6 +342,8 @@ impl Default for CodexConfig {
             model_catalog_json: None,
             lean: true,
             network_access: true,
+            dynamic_tools: Vec::new(),
+            companion_tools: false,
             respawn_backoff_ms: 10_000,
             grok_bot: GrokBotDelegate::default(),
         }

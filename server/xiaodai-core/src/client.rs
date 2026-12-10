@@ -37,6 +37,8 @@ pub(crate) fn build_client() -> reqwest::Result<Client> {
 
 #[derive(Debug)]
 pub(crate) enum AttemptMsg {
+    Tool(crate::tools::ToolRequest),
+    ToolEvidence(Value),
     Token(String),
     Reasoning(usize),
     Finished,

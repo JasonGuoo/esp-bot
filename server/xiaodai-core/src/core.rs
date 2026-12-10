@@ -81,6 +81,8 @@ pub struct AttemptTiming {
 
 #[derive(Clone, Debug, Serialize)]
 pub enum Event {
+    Tool(crate::tools::ToolRequest),
+    ToolEvidence(Value),
     FirstToken { route: String, ms: u64 },
     Sentence { index: usize, text: String, ms: u64 },
     Done { text: String, timings: Timings },
@@ -594,7 +596,16 @@ async fn drive(core: Core, messages: Vec<Message>, cancel: CancellationToken, ou
             _ = cancel.cancelled() => break Outcome::Cancelled,
             msg = rx.recv() => {
                 let Some((i, msg)) = msg else { break Outcome::Failed("internal: attempt channel closed".into()) };
+                // A real tool invocation commits this attempt: a quick text-only
+                // racer must not replace a search or replay a host mutation.
+                if winner.is_none() && matches!(&msg,AttemptMsg::Tool(_)|AttemptMsg::ToolEvidence(_)) {
+                    winner=Some(i);
+                    for (j,tok) in tokens.iter().enumerate(){if j!=i{if let Some(tok)=tok{tok.cancel();}}}
+                    t.engine=Some(cands[i].engine().into());t.route=Some(label(&cands[i]));
+                }
                 match msg {
+                    AttemptMsg::Tool(call)=>{if winner==Some(i){let _=out.send(Event::Tool(call));}},
+                    AttemptMsg::ToolEvidence(value)=>{if winner==Some(i){let _=out.send(Event::ToolEvidence(value));}},
                     AttemptMsg::Network(n) => nets[i] = Some(n),
                     AttemptMsg::Token(s) => {
                         if first_at[i].is_none() && has_visible(&s) {
@@ -605,6 +616,8 @@ async fn drive(core: Core, messages: Vec<Message>, cancel: CancellationToken, ou
                             for (j, tok) in tokens.iter().enumerate() {
                                 if j != i { if let Some(tok) = tok { tok.cancel(); } }
                             }
+                        }
+                        if winner==Some(i) && has_visible(&s) && t.first_token_ms.is_none() {
                             let now = ms();
                             t.engine = Some(cands[i].engine().into());
                             t.route = Some(label(&cands[i]));
