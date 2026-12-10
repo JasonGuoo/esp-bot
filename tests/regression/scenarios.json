@@ -2507,5 +2507,244 @@
     "twins": [
       "protocol/PlaybackDisconnect"
     ]
+  },
+  {
+    "id": "BOT-122",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "普通聊天：无真实大模型，夹具驱动的 OpenAI 流式替身回答问候并带上近期对话",
+    "expected": "经 BrainHost.dispatch 真路径得到夹具回答；系统提示含人设；第二轮提示包含上一轮内容；不触达 OpenCode",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::offline_e2e_tests::chat_turn_streams_the_fixture_reply_through_the_brain_host"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::previous_turns_reach_the_next_prompt"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-123",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "工具与转交：「帮我做一份练习题」与核心回答〔转交〕",
+    "expected": "工具词预路由到 OpenCode 替身，快核心零请求；〔转交〕升级到 OpenCode 且转交标记从不播出",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::offline_e2e_tests::tool_words_pre_route_the_turn_to_the_opencode_harness"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::the_cores_handoff_mark_escalates_to_opencode"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-124",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "OpenCode 额度与线路回退：OpenCode 第一条线路报 429 insufficient_quota",
+    "expected": "按 routing 策略 fork 后在下一线路完成，发出 harness_route_failed",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::offline_e2e_tests::opencode_quota_failure_falls_back_to_the_next_route_on_a_fork"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-125",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "线路竞速与故障转移：慢/快/报错/卡住/半截断开的 HTTP 线路组合",
+    "expected": "首字先到者胜，败者被取消；出字前失败立即换线；出字后断开整轮转交后台；全部失败交给 OpenCode",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::offline_e2e_tests::first_token_wins_the_route_race_and_the_loser_is_cancelled"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::failed_and_hung_routes_fail_over_to_a_healthy_one"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::staggered_routes_start_the_backup_only_after_the_first_token_timeout"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::a_stream_cut_after_the_first_token_escalates_instead_of_speaking_half_an_answer"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::every_fast_route_failing_hands_the_turn_to_opencode"
+      ],
+      [
+        "core",
+        "fixture_fast_route_beats_slow_route_at_start"
+      ],
+      [
+        "core",
+        "fixture_errors_and_hang_fail_over_to_the_healthy_route"
+      ],
+      [
+        "core",
+        "fixture_all_routes_failing_is_an_error_not_a_reply"
+      ]
+    ],
+    "twins": [
+      "macos/RouteRace"
+    ]
+  },
+  {
+    "id": "BOT-126",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "取消与打断：供应商永不回答时控制台取消，或设备点停止",
+    "expected": "取消立即结束本轮并断开供应商流；迟到回答不显示；下一轮正常回答",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::offline_e2e_tests::cancelling_an_in_flight_turn_drops_the_provider_stream"
+      ],
+      [
+        "server",
+        "brain::gateway::tests::simulator::fixture_scenarios::device_stop_barges_in_on_a_hung_provider_and_the_next_wake_answers"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-127",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "设置切换与 turn_gate：回答进行中保存配置并 service.reload，或修改家庭记忆设置",
+    "expected": "先取消在跑轮次再拿写锁；不会因供应商卡住而死锁；新配置生效后下一轮正常",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::offline_e2e_tests::a_settings_swap_never_overlaps_a_running_turn"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::household_settings_mutation_waits_for_the_turn_gate"
+      ]
+    ],
+    "twins": [
+      "macos/TurnGate"
+    ]
+  },
+  {
+    "id": "BOT-128",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "会话中重载人设：回答进行中编辑覆盖人设并 persona.reload；或写入无效人设",
+    "expected": "在跑轮次保留开始时的人设快照，下一轮使用新人设；无效人设被拒绝并保留当前快照",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::offline_e2e_tests::persona_reload_mid_turn_keeps_the_snapshot_and_the_next_turn_uses_the_new_persona"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::invalid_persona_edit_is_rejected_and_turns_keep_the_current_persona"
+      ]
+    ],
+    "twins": [
+      "macos/TurnGate"
+    ]
+  },
+  {
+    "id": "BOT-129",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "语音识别、合成与记忆抽取：夹具驱动的本地模型工作进程与记忆抽取进程",
+    "expected": "带标签音频识别为问候并合成；静音得到 no_speech 且不触达模型；开启历史后后台抽取写入家庭记忆",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::offline_e2e_tests::spoken_audio_goes_through_fake_asr_and_tts_workers"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::background_memory_extraction_uses_the_fake_extractor"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-130",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "Luna 与设备休眠：Codex app-server 替身流式回答、调用 xiaodai_control 休眠、或失败",
+    "expected": "流式回答完整；控制台无设备时工具拒绝而非假成功；设备会话中休眠关闭本轮；Luna 失败转交 OpenCode",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::offline_e2e_tests::luna_turn_streams_and_calls_the_host_tool_through_the_fake_app_server"
+      ],
+      [
+        "server",
+        "brain::offline_e2e_tests::luna_failure_hands_the_turn_to_opencode"
+      ],
+      [
+        "server",
+        "brain::gateway::tests::simulator::fixture_scenarios::luna_sleep_fixture_puts_the_device_to_sleep"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-131",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "设备端夹具对话：sim-bot 主机设备经 TLS 网关提问，回答来自聊天夹具",
+    "expected": "设备收到夹具回答并显示；与真实固件运行时同一协议",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::gateway::tests::simulator::fixture_scenarios::device_turn_is_answered_from_the_chat_fixture"
+      ]
+    ],
+    "twins": []
+  },
+  {
+    "id": "BOT-132",
+    "area": "离线回归（夹具驱动，无真实大模型）",
+    "scenario": "夹具格式与 Lean 对应：夹具文件格式校验；拆句器与 Lean 模型对应用例",
+    "expected": "全部夹具通过 deny_unknown_fields 校验且 id 唯一；真实拆句器满足 Lean 例子",
+    "owner": "macOS/offline-regression",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "testkit::tests::every_committed_fixture_is_valid_and_ids_are_unique"
+      ],
+      [
+        "core",
+        "forced_break_prefers_the_last_soft_break"
+      ],
+      [
+        "core",
+        "trailing_hard_stop_waits_for_a_possible_closer"
+      ]
+    ],
+    "twins": []
   }
 ]

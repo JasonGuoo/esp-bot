@@ -262,6 +262,22 @@
 | --- | --- | --- | --- |
 | BOT-121 / macOS/protocol | 准备播放、发送中或最后一帧入队后PCM连接断开；重复ready；终结回执、Stop和新追问；正常播完后关闭旧连接 | 未写完结束标记的断流及时发送一次原token/stream取消，重复ready不能重启；已写完E后的正常关闭等待硬件回执；取消后新输入获得新通道，旧消息不影响新轮 | automated |
 
+## 离线回归（夹具驱动，无真实大模型）
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-122 / macOS/offline-regression | 普通聊天：无真实大模型，夹具驱动的 OpenAI 流式替身回答问候并带上近期对话 | 经 BrainHost.dispatch 真路径得到夹具回答；系统提示含人设；第二轮提示包含上一轮内容；不触达 OpenCode | automated |
+| BOT-123 / macOS/offline-regression | 工具与转交：「帮我做一份练习题」与核心回答〔转交〕 | 工具词预路由到 OpenCode 替身，快核心零请求；〔转交〕升级到 OpenCode 且转交标记从不播出 | automated |
+| BOT-124 / macOS/offline-regression | OpenCode 额度与线路回退：OpenCode 第一条线路报 429 insufficient_quota | 按 routing 策略 fork 后在下一线路完成，发出 harness_route_failed | automated |
+| BOT-125 / macOS/offline-regression | 线路竞速与故障转移：慢/快/报错/卡住/半截断开的 HTTP 线路组合 | 首字先到者胜，败者被取消；出字前失败立即换线；出字后断开整轮转交后台；全部失败交给 OpenCode | automated |
+| BOT-126 / macOS/offline-regression | 取消与打断：供应商永不回答时控制台取消，或设备点停止 | 取消立即结束本轮并断开供应商流；迟到回答不显示；下一轮正常回答 | automated |
+| BOT-127 / macOS/offline-regression | 设置切换与 turn_gate：回答进行中保存配置并 service.reload，或修改家庭记忆设置 | 先取消在跑轮次再拿写锁；不会因供应商卡住而死锁；新配置生效后下一轮正常 | automated |
+| BOT-128 / macOS/offline-regression | 会话中重载人设：回答进行中编辑覆盖人设并 persona.reload；或写入无效人设 | 在跑轮次保留开始时的人设快照，下一轮使用新人设；无效人设被拒绝并保留当前快照 | automated |
+| BOT-129 / macOS/offline-regression | 语音识别、合成与记忆抽取：夹具驱动的本地模型工作进程与记忆抽取进程 | 带标签音频识别为问候并合成；静音得到 no_speech 且不触达模型；开启历史后后台抽取写入家庭记忆 | automated |
+| BOT-130 / macOS/offline-regression | Luna 与设备休眠：Codex app-server 替身流式回答、调用 xiaodai_control 休眠、或失败 | 流式回答完整；控制台无设备时工具拒绝而非假成功；设备会话中休眠关闭本轮；Luna 失败转交 OpenCode | automated |
+| BOT-131 / macOS/offline-regression | 设备端夹具对话：sim-bot 主机设备经 TLS 网关提问，回答来自聊天夹具 | 设备收到夹具回答并显示；与真实固件运行时同一协议 | automated |
+| BOT-132 / macOS/offline-regression | 夹具格式与 Lean 对应：夹具文件格式校验；拆句器与 Lean 模型对应用例 | 全部夹具通过 deny_unknown_fields 校验且 id 唯一；真实拆句器满足 Lean 例子 | automated |
+
 ## 精确执行映射
 
 以下名称必须实际执行成功；用例被删除、改名、跳过或零匹配都会阻止自动场景通过。TLA 模型是额外证据，不能代替实现回归。
@@ -391,3 +407,14 @@
 - **LUNA-01**：运行 ./tools/sim-bot intents；逐轮审阅 tests/regression/luna/dialogue.json 的 review；文字测试不等于声学验收
 - **BOT-120**：`server:brain::gateway::tests::empty_audio_is_silent_with_one_retry_and_fresh_activation_resets_it`；`server:brain::voice_lines::tests::failures_map_to_in_character_lines_or_stay_captions`；`server:brain::gateway::segments::tests::a_failed_turn_becomes_one_spoken_in_character_segment`；`tla:macos/SilentInputRetry`
 - **BOT-121**：`server:brain::gateway::tests::playback_disconnect::pcm_closed_after_written_end_waits_for_hardware_receipt`；`server:brain::gateway::tests::playback_disconnect::closed_pcm_before_ready_or_during_send_is_fenced_and_next_turn_recovers`；`server:brain::gateway::tests::playback_disconnect::normal_pcm_completion_keeps_receipt_order_and_allows_next_turn`；`server:brain::plain_audio::tests::queued_final_pair_does_not_claim_end_written_when_socket_fails`；`tla:protocol/PlaybackDisconnect`
+- **BOT-122**：`server:brain::offline_e2e_tests::chat_turn_streams_the_fixture_reply_through_the_brain_host`；`server:brain::offline_e2e_tests::previous_turns_reach_the_next_prompt`
+- **BOT-123**：`server:brain::offline_e2e_tests::tool_words_pre_route_the_turn_to_the_opencode_harness`；`server:brain::offline_e2e_tests::the_cores_handoff_mark_escalates_to_opencode`
+- **BOT-124**：`server:brain::offline_e2e_tests::opencode_quota_failure_falls_back_to_the_next_route_on_a_fork`
+- **BOT-125**：`server:brain::offline_e2e_tests::first_token_wins_the_route_race_and_the_loser_is_cancelled`；`server:brain::offline_e2e_tests::failed_and_hung_routes_fail_over_to_a_healthy_one`；`server:brain::offline_e2e_tests::staggered_routes_start_the_backup_only_after_the_first_token_timeout`；`server:brain::offline_e2e_tests::a_stream_cut_after_the_first_token_escalates_instead_of_speaking_half_an_answer`；`server:brain::offline_e2e_tests::every_fast_route_failing_hands_the_turn_to_opencode`；`core:fixture_fast_route_beats_slow_route_at_start`；`core:fixture_errors_and_hang_fail_over_to_the_healthy_route`；`core:fixture_all_routes_failing_is_an_error_not_a_reply`；`tla:macos/RouteRace`
+- **BOT-126**：`server:brain::offline_e2e_tests::cancelling_an_in_flight_turn_drops_the_provider_stream`；`server:brain::gateway::tests::simulator::fixture_scenarios::device_stop_barges_in_on_a_hung_provider_and_the_next_wake_answers`
+- **BOT-127**：`server:brain::offline_e2e_tests::a_settings_swap_never_overlaps_a_running_turn`；`server:brain::offline_e2e_tests::household_settings_mutation_waits_for_the_turn_gate`；`tla:macos/TurnGate`
+- **BOT-128**：`server:brain::offline_e2e_tests::persona_reload_mid_turn_keeps_the_snapshot_and_the_next_turn_uses_the_new_persona`；`server:brain::offline_e2e_tests::invalid_persona_edit_is_rejected_and_turns_keep_the_current_persona`；`tla:macos/TurnGate`
+- **BOT-129**：`server:brain::offline_e2e_tests::spoken_audio_goes_through_fake_asr_and_tts_workers`；`server:brain::offline_e2e_tests::background_memory_extraction_uses_the_fake_extractor`
+- **BOT-130**：`server:brain::offline_e2e_tests::luna_turn_streams_and_calls_the_host_tool_through_the_fake_app_server`；`server:brain::offline_e2e_tests::luna_failure_hands_the_turn_to_opencode`；`server:brain::gateway::tests::simulator::fixture_scenarios::luna_sleep_fixture_puts_the_device_to_sleep`
+- **BOT-131**：`server:brain::gateway::tests::simulator::fixture_scenarios::device_turn_is_answered_from_the_chat_fixture`
+- **BOT-132**：`server:testkit::tests::every_committed_fixture_is_valid_and_ids_are_unique`；`core:forced_break_prefers_the_last_soft_break`；`core:trailing_hard_stop_waits_for_a_possible_closer`
