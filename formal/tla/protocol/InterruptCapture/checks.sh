@@ -1,0 +1,19 @@
+python3 tests/regression/firmware_host.py
+# Keep the pre-fix failures executable, rather than only describing them.
+for fault in DroppedPrefix LateReference RetrySuffix; do
+    result=0
+    java -XX:+UseParallelGC -Xmx1g -cp "$jar" tlc2.TLC -workers 1 \
+        -metadir "$scratch/interrupt-$fault" \
+        -config "$twin/$fault.cfg" "$twin/InterruptCapture.tla" \
+        > "$scratch/interrupt-$fault.log" 2>&1 || result=$?
+    case "$fault" in
+        DroppedPrefix|RetrySuffix) invariant=WholePrefix ;;
+        LateReference) invariant=EarlyOnsetKept ;;
+    esac
+    if [ "$result" -ne 12 ] || ! rg -q "Invariant $invariant is violated" "$scratch/interrupt-$fault.log"; then
+        cat "$scratch/interrupt-$fault.log"
+        echo "Expected $fault counterexample was not reproduced" >&2
+        exit 1
+    fi
+    echo "Expected $fault counterexample reproduced ($invariant)"
+done

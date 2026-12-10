@@ -12,7 +12,7 @@
 | 讲小兔故事时，用户点「补一句」，说「把小兔换成小狗」 | 补话紧接原轮时，保留原问题，并只将有完整播放回执的前文标为已播。还没播过正文也能补话。点补话后立即停止，网关接纳当前轮或为这次补话预留的直接后继轮次的关闭请求。「重新说」、停止、跨会话及跳过一轮均不能复用这次补话许可。 | [Supplement](protocol/Supplement/Supplement.tla) · [网关](../../server/bot-server/src-tauri/src/brain/gateway.rs) · [补话上下文](../../server/bot-server/src-tauri/src/brain/orchestration.rs) · [对话核心替身测试](../../server/xiaodai-core/tests/codex_fake.rs) |
 | 思考中补一句，模型先把补话通知送出，steer 的确认还没被调用方处理 | 确认之前的通知先留在这次请求的屏障里。确认成功才交给新的回答者，而且只交一次；拒绝、超时或原轮已结束则丢掉这次补话的早到输出，沿原有的新轮退路。上一次补话的通知不能清掉下一次的等待。 | [SteerHandoff](macos/SteerHandoff/SteerHandoff.tla) · [Codex steer](../../server/xiaodai-core/src/codex.rs) · [替身回归](../../server/xiaodai-core/tests/codex_fake.rs) |
 | 话说完之前先提交，或失败提示还在准备时控制台取消了这一轮 | 尾帧没到不能进模型。停止、排空超时或新的一轮先抬高计数，迟到的帧和过期的失败或提醒提示都不能再获得播放权。 | [DeferredGateway](macos/DeferredGateway/DeferredGateway.tla) · [网关](../../server/bot-server/src-tauri/src/brain/gateway.rs) · [提交孪生](protocol/UtteranceCommit/UtteranceCommit.tla) |
-| 小呆正在播报，用户点停止，或等它讲完接着问 | 停止释放播放权，旧回执不能启动下一轮。未打断时，在当前回答所需的显示、播放、最终呈现回执都到齐后才能进入追问。委派说明同样要等最后一段的回执，后台任务不因此结束。 | [TurnPlayback](protocol/TurnPlayback/TurnPlayback.tla) · [固件及 Mac 事件映射](../../docs/specs/household-companion/tla/README.md) |
+| 小呆正在播报，用户点停止，或等它讲完直接追问 | 停止释放播放权，旧回执不能启动下一轮。显示、播放与最终呈现回执齐备后，默认在已授权会话内打开下一轮追问；不需要再次唤醒。停止或超时以后才需要重新完整唤醒。委派说明同样要等最后一段的回执，后台任务不因此结束。 | [TurnPlayback](protocol/TurnPlayback/TurnPlayback.tla) · [固件及 Mac 事件映射](../../docs/specs/household-companion/tla/README.md) |
 | 「帮我查资料」之后又问别的，或者结果在断线后才到 | 本轮可以先结束。结果留在收件箱里，不靠旧的播放许可播出。下次设备自己开始的轮次，没说话就先说简短结果；直接提新问题则先回答，结果改期。丢了通知可以再扫，不把任务重跑一遍。 | [TaskDelivery](macos/TaskDelivery/TaskDelivery.tla) · [任务库](../../server/bot-server/src-tauri/src/brain/tasks.rs) · [网关](../../server/bot-server/src-tauri/src/brain/gateway.rs) |
 | 「小呆，晚安啦」和「讲个晚安故事」 | 前一句是道别，短回应完成后安静退出。后一句是请求，继续讲故事。「先别说再见」和「谢谢小呆，继续讲」也要保持对话。 | [ConversationClose](macos/ConversationClose/ConversationClose.tla) · [真实中文输入与判定](../../server/bot-server/src-tauri/src/brain/flow.rs) · [播报结束后关闭会话](../../server/bot-server/src-tauri/src/brain/gateway.rs) |
 | 网络写不动，或旧语音已经在发送队列里时点停止 | writer 独立、有界；本地停止推进代次，未开始的旧输出丢弃，在途写的旧回执不能授权新轮。 | [GatewayDispatch](protocol/GatewayDispatch/GatewayDispatch.tla) · [实际 writer](../../server/bot-server/src-tauri/src/brain/gateway/io.rs) |
@@ -22,6 +22,9 @@
 | 名字输入是角色称呼或辱骂，旧资料又已有此名字 | 新写入先共用校验；旧资料保留供更正，不据此作口头身份称呼。 | [NameAdmission](macos/NameAdmission/NameAdmission.tla) · [名字策略](../../server/bot-server/src-tauri/src/memory/names.rs) |
 | “一分钟后提醒我喝水”、取消或遗忘后旧回执才来 | 唯一意图只提交一次；只读查询不写库；取消撤播放权但保留已经听见的事实；归档过期与主动遗忘分开。 | [CapabilityExecution](macos/CapabilityExecution/CapabilityExecution.tla) · [助理入口](../../server/bot-server/src-tauri/src/brain/capability_dispatch.rs) · [原子领域事务](../../server/bot-server/src-tauri/src/memory/assistant_actions.rs) |
 | 空闲结果查询被数据库锁住，或停止清理很迟才执行 | Stop 和状态继续处理；准备工作有上限；清理只撤旧租约，不能误停下一轮。 | [CancellationCleanup](macos/CancellationCleanup/CancellationCleanup.tla) · [有限后台工作](../../server/bot-server/src-tauri/src/brain/gateway/jobs.rs) |
+| 播报被取消后起音丢失，设备立即重试 | 取消回执不能冒充正常播完；先取消旧生产者再打开下一轮，迟到 DONE 不清掉取消义务。 | [PlaybackRetry](protocol/PlaybackRetry/PlaybackRetry.tla) · [传输状态判断](../../firmware/components/brain_link/turn_handoff.h) |
+
+| 上下文中的“先歇着吧”；取消后旧休眠请求晚到、新会话已开始 | Luna 判断意图；网关与固件只接受当前 token，休眠关闭会话但保留完整关键词识别。 | [SleepControl](protocol/SleepControl/SleepControl.tla) · [原生工具](../../server/bot-server/src-tauri/src/brain/luna_tools.rs) · [跨端回归](../../server/bot-server/src-tauri/src/brain/gateway/simulator_test.rs) |
 
 ## 修改与新增功能
 
@@ -67,3 +70,10 @@
 在未连接 S31 的 Mac 上，六个默认 TLC 配置均搜索完毕。两组固件 C 主机测试通过 ASan、UBSan 检查，23 个不同的 Rust 用例通过，Mac 服务端调试版构建成功。中文回归在修复前重现了「讲个晚安故事」被判成道别，修复后验证了故事请求、否定句和直接告别。补话测试使用进程内模型替身。
 
 六个临时模型各注入一个错误，TLC 均产生反例。它们分别是提醒播完打开收音、提到晚安就关会话、回答等待声纹完成、补话引用尚未播出的故事、过早打开追问，以及复说后仍使用半句预识别。此次声学效果、真实模型的回答质量和真人听感仍待设备验收。
+
+- `firmware/KeywordWindow`: AFE 起始缓存、安静期间不消耗识别窗口、睡眠独立于识别输入。
+- `protocol/InterruptCapture`: 预授权打断输入、保留句首、撤销后不重放；声学验收仍需实板。
+
+- `macos/SilentInputRetry`：空白/低音量/过短输入不创建失败播报任务，保留一次自动重听；包含旧行为反例和真实TLS实现回归。
+
+- `protocol/PlaybackDisconnect`：最后帧入队后仍观察PCM断流，单次通知、禁止重复ready恢复旧流，保留硬件回执租约；含旧等待路径活性反例和真实TLS/TCP回归。

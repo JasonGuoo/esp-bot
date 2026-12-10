@@ -1,0 +1,41 @@
+---------------- MODULE PlaybackDisconnect ----------------
+EXTENDS Naturals, TLC
+CONSTANT ObserveQueuedClose
+VARIABLES turn, phase, closed, failed, ready, notice, lease, receipt, stopped
+vars == <<turn,phase,closed,failed,ready,notice,lease,receipt,stopped>>
+Init == /\ turn=1 /\ phase="Prepared" /\ closed=FALSE /\ failed=FALSE
+        /\ ready=FALSE /\ notice=0 /\ lease=TRUE /\ receipt=FALSE /\ stopped=FALSE
+Ready == /\ lease /\ ~failed /\ ~ready /\ ready'=TRUE
+         /\ UNCHANGED <<turn,phase,closed,failed,notice,lease,receipt,stopped>>
+QueueLast == /\ lease /\ ready /\ ~closed /\ phase="Prepared" /\ phase'="Queued"
+             /\ UNCHANGED <<turn,closed,failed,ready,notice,lease,receipt,stopped>>
+WriteEnd == /\ lease /\ phase="Queued" /\ ~closed /\ phase'="Written"
+            /\ UNCHANGED <<turn,closed,failed,ready,notice,lease,receipt,stopped>>
+Close == /\ lease /\ ~closed /\ closed'=TRUE
+         /\ UNCHANGED <<turn,phase,failed,ready,notice,lease,receipt,stopped>>
+\* Worker termination stays observable even after the last output was queued.
+Detect == /\ lease /\ closed /\ ~failed /\ phase#"Written"
+          /\ (ObserveQueuedClose \/ phase#"Queued")
+          /\ failed'=TRUE /\ ready'=FALSE /\ notice'=notice+1
+          /\ UNCHANGED <<turn,phase,closed,lease,receipt,stopped>>
+\* This is an actual current hardware terminal receipt, never TCP completion.
+Terminal == /\ lease /\ (failed \/ phase="Written")
+            /\ lease'=FALSE /\ receipt'=TRUE
+            /\ UNCHANGED <<turn,phase,closed,failed,ready,notice,stopped>>
+Stop == /\ lease /\ lease'=FALSE /\ stopped'=TRUE
+        /\ UNCHANGED <<turn,phase,closed,failed,ready,notice,receipt>>
+NewTurn == /\ ~lease /\ turn=1 /\ turn'=2 /\ phase'="Prepared"
+           /\ closed'=FALSE /\ failed'=FALSE /\ ready'=FALSE /\ notice'=0
+           /\ lease'=TRUE /\ receipt'=FALSE /\ stopped'=FALSE
+\* The gateway drops old transport futures on replacement; old ready/receipt
+\* messages fail the current token+stream check rather than mutating the lease.
+StaleOrDuplicate == UNCHANGED vars
+Next == Ready \/ QueueLast \/ WriteEnd \/ Close \/ Detect \/ Terminal \/ Stop \/ NewTurn \/ StaleOrDuplicate
+Spec == Init /\ [][Next]_vars /\ WF_vars(Detect)
+NoFalseDisconnect == phase="Written" => ~failed
+OneNotification == notice<=1
+NoRearm == failed => ~ready
+LeaseNeedsReceiptOrStop == ~lease => receipt \/ stopped
+DisconnectNotForgotten == \A t \in 1..2 :
+    (turn=t /\ lease /\ closed /\ phase#"Written") ~> (turn#t \/ ~lease \/ failed)
+============================================================
