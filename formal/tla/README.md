@@ -25,6 +25,8 @@
 | 播报被取消后起音丢失，设备立即重试 | 取消回执不能冒充正常播完；先取消旧生产者再打开下一轮，迟到 DONE 不清掉取消义务。 | [PlaybackRetry](protocol/PlaybackRetry/PlaybackRetry.tla) · [传输状态判断](../../firmware/components/brain_link/turn_handoff.h) |
 
 | 上下文中的“先歇着吧”；取消后旧休眠请求晚到、新会话已开始 | Luna 判断意图；网关与固件只接受当前 token，休眠关闭会话但保留完整关键词识别。 | [SleepControl](protocol/SleepControl/SleepControl.tla) · [原生工具](../../server/bot-server/src-tauri/src/brain/luna_tools.rs) · [跨端回归](../../server/bot-server/src-tauri/src/brain/gateway/simulator_test.rs) |
+| 正在回答时改设置、重载服务、改家庭记忆或重载人设 | 改设置/重载/记忆变更先取消在跑的轮次再拿写锁，不能因供应商卡住而永远等待；人设重载是快照替换，在跑的轮次用开始时的人设，下一轮才用新的。 | [TurnGate](macos/TurnGate/TurnGate.tla) · [离线端到端回归](../../server/bot-server/src-tauri/src/brain/offline_e2e_tests.rs) |
+| 多条模型线路同时起跑，有的报错、卡住或讲到一半断开 | 首个出字的线路获胜，其余全部取消；出字前失败立即换线；出字后断开整轮报错并转交后台，不中途换线；没答案的报错意味着每条线路都试过。 | [RouteRace](macos/RouteRace/RouteRace.tla) · [核心竞速](../../server/xiaodai-core/src/core.rs) · [夹具回放](../../server/xiaodai-core/tests/fixture_replay.rs) |
 
 ## 修改与新增功能
 
