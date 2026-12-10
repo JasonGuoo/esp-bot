@@ -146,6 +146,7 @@ pub struct FastCore {
     last: Mutex<Option<Value>>,
     warmup: Mutex<Option<Value>>,
     seen: Mutex<Seen>,
+    persona_core: Mutex<String>,
 }
 
 /// What Luna's current thread has already been given: memory lines and recent turns.
@@ -187,7 +188,7 @@ impl FastCore {
         super::settings::private_dir(&config.workspace_root)?;
         let core = xd::Core::new(config).map_err(|e| format!("brain_core_invalid: {e}"))?;
         Ok(Self { config: cfg.clone(), core: RwLock::new(core), day: Default::default(), generation_lane:Default::default(),
-            semantic_slots:Arc::new(Semaphore::new(MAX_SEMANTIC_TURNS)), reserved:Default::default(), reservation_changed:Default::default(), owner:Default::default(), last: Mutex::new(None), warmup: Mutex::new(None), seen: Default::default() })
+            semantic_slots:Arc::new(Semaphore::new(MAX_SEMANTIC_TURNS)), reserved:Default::default(), reservation_changed:Default::default(), owner:Default::default(), last: Mutex::new(None), warmup: Mutex::new(None), seen: Default::default(), persona_core: Mutex::new(super::persona::core().to_string()) })
     }
 
     pub(super) fn reserve_followup(&self, previous:&str) -> Option<Reservation> {
@@ -269,6 +270,33 @@ impl FastCore {
         }
         let next = core.with_keys(keys.iter().map(|(n, v)| (n.as_str(), v.as_str())));
         if let Ok(mut slot) = self.core.write() { *slot = next; }
+    }
+
+    /// Swap the persona prefix in the HTTP system prompt and the Codex instructions.
+    /// Keys, routes and HTTP clients are carried over by `reconfigure`.
+    pub fn set_persona(&self, persona_core: &str) -> bool {
+        let mut applied = self.persona_core.lock().unwrap_or_else(|p| p.into_inner());
+        if *applied == persona_core { return false; }
+        let swap = |old: &str| match old.strip_prefix(applied.as_str()) {
+            Some(rest) => format!("{persona_core}{rest}"),
+            None => format!("{persona_core}\n{old}"),
+        };
+        let next = self.core().reconfigure(|cfg| {
+            cfg.system_prompt = swap(&cfg.system_prompt);
+            cfg.codex.instructions = swap(&cfg.codex.instructions);
+        });
+        next.codex().set_instructions(next.config().codex.instructions.clone());
+        if let Ok(mut slot) = self.core.write() { *slot = next; }
+        *applied = persona_core.to_string();
+        true
+    }
+
+    /// `set_persona`, then drop Luna's thread so the next turn starts with the new instructions.
+    pub async fn apply_persona(&self, persona_core: &str) -> bool {
+        if !self.set_persona(persona_core) { return false; }
+        self.core().codex().reset_thread(false).await;
+        if let Ok(mut seen) = self.seen.lock() { *seen = Seen::default(); }
+        true
     }
 
     /// Codex cold start (spawn, login check, model list, primed thread) and HTTP pre-connect.
@@ -998,3 +1026,7 @@ mod tests {
         assert!(limited,"different frozen expressions are not silently merged");
     }
 }
+
+#[cfg(test)]
+#[path = "fast_core_persona_tests.rs"]
+mod persona_tests;

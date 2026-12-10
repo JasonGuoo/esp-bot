@@ -799,6 +799,8 @@ struct Inner {
     probe: tokio::sync::Mutex<Option<(usize, String)>>,
     /// Set by `shutdown`: no (re)spawn until `reopen`.
     closed: std::sync::atomic::AtomicBool,
+    /// Runtime replacement for `cfg.instructions` (persona reload); None = use the config.
+    instructions: std::sync::RwLock<Option<String>>,
 }
 
 impl Inner {
@@ -951,8 +953,21 @@ impl CodexEngine {
                 inputs: Mutex::new(InputStats::default()),
                 probe: tokio::sync::Mutex::new(None),
                 closed: std::sync::atomic::AtomicBool::new(false),
+                instructions: std::sync::RwLock::new(None),
             }),
         }
+    }
+
+    /// Replace the developer instructions used by the next `thread/start` (persona reload).
+    pub fn set_instructions(&self, text: String) {
+        *self.inner.instructions.write().unwrap_or_else(|p| p.into_inner()) = Some(text);
+    }
+
+    fn developer_instructions(&self) -> String {
+        let over = self.inner.instructions.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let base = over.unwrap_or_else(|| self.inner.cfg.instructions.clone());
+        let extra = self.inner.cfg.grok_bot.instructions_text();
+        if extra.is_empty() { base } else { format!("{}\n\n{}", base, extra) }
     }
 
     pub fn config(&self) -> &CodexConfig {
@@ -1332,7 +1347,7 @@ impl CodexEngine {
             "approvalPolicy": "never",
             "ephemeral": true,
             "model": model,
-            "developerInstructions": cfg.effective_instructions(),
+            "developerInstructions": self.developer_instructions(),
         });
         if let Some(t) = &cfg.service_tier {
             p["serviceTier"] = json!(t);
@@ -2180,5 +2195,38 @@ mod tests {
         assert!(req.await.unwrap().unwrap_err().contains("exited"));
         assert!(sub.recv().await.is_none());
         assert!(!c2.is_alive());
+    }
+}
+
+#[cfg(test)]
+mod persona_instruction_tests {
+    use super::*;
+
+    fn engine(grok: bool) -> CodexEngine {
+        let mut cfg = CodexConfig::default();
+        cfg.instructions = "old persona".into();
+        cfg.grok_bot.enabled = grok;
+        CodexEngine::new(cfg, &std::env::temp_dir())
+    }
+
+    #[test]
+    fn default_uses_the_configured_instructions() {
+        let e = engine(false);
+        assert_eq!(e.developer_instructions(), e.config().effective_instructions());
+    }
+
+    #[test]
+    fn override_replaces_the_base_and_keeps_the_grok_note() {
+        let e = engine(false);
+        e.set_instructions("new persona".into());
+        assert_eq!(e.developer_instructions(), "new persona");
+        let g = engine(true);
+        let note = g.config().grok_bot.instructions_text();
+        g.set_instructions("new persona".into());
+        let got = g.developer_instructions();
+        assert!(got.starts_with("new persona"), "{got}");
+        if !note.is_empty() {
+            assert_eq!(got, format!("new persona\n\n{note}"));
+        }
     }
 }

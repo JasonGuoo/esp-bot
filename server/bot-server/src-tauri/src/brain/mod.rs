@@ -238,6 +238,7 @@ impl Brain {
         });
         let harness = Harness::new(config.harness.clone(), runtime_dir.join("opencode"), config_dir.clone(), Arc::clone(&sink), keys)?;
         let fast = Arc::new(fast_core::FastCore::new(&config.brain_core, &config.harness, &runtime_dir)?);
+        fast.set_persona(&persona.snapshot().core);
         fast.refresh_keys(|account| harness.session_key(account));
         let memory = Store::open(runtime_dir.join("memory"), config.memory.clone())?;
         let credentials = credentials::Credentials::open(runtime_dir.join("devices"))?;
