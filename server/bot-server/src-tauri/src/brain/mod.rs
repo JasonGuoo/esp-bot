@@ -32,6 +32,7 @@ mod latency;
 mod acks;
 mod memory_text;
 mod flow;
+mod luna_tools;
 pub(crate) mod proactive;
 pub mod persona;
 mod acceptance;
@@ -84,6 +85,7 @@ pub struct TurnOutput {
     #[serde(skip)] pub(crate) tts_calls: u8,
     #[serde(skip)] pub(crate) display_image: Option<display::PreparedImage>,
     #[serde(skip)] pub(crate) device_outcome: String,
+    #[serde(skip)] pub(crate) device_control: Option<luna_tools::DeviceControl>,
 }
 
 #[derive(Clone,Default)]
@@ -102,6 +104,8 @@ struct Supplement {
 
 #[derive(Default)]
 struct DeviceWork {
+    device_id:Option<String>,
+    sleep_supported:bool,
     supplement:Option<Supplement>,
     spoken_device:bool,
     acknowledge:bool,

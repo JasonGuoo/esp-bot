@@ -6,7 +6,7 @@
 //! is talking to a child, and uses shorter, simpler words only when the dialogue
 //! or a guardian-set age band makes clear that it is.
 
-pub const VERSION: &str = "persona-2026-11-28.2";
+pub const VERSION: &str = "persona-2026-12-05.1";
 
 /// Who 小呆 is: stable traits with concrete behaviours.
 const IDENTITY_MD: &str = include_str!("../../../persona/xiaodai/identity.md");
@@ -35,6 +35,16 @@ const EXAMPLES_MD: &str = include_str!("../../../persona/xiaodai/examples.md");
 
 /// The manifest listing the blocks and which prompt path uses which.
 pub(crate) const MANIFEST_JSON: &str = include_str!("../../../persona/xiaodai/persona.json");
+
+/// Host-owned modality evidence, attached after successful ASR to every turn.
+/// Recognition establishes receipt of speech, not acoustic/identity inference.
+pub fn input_evidence(from_audio: bool) -> &'static str {
+    if from_audio {
+        "本轮输入来自用户对小呆麦克风说的话，已经成功转写。转写文字就是小呆这次听到的话，不是用户打字；以机器人小呆的整体能力回应，而不是以内部文字模型的接口能力回应。用户问能否听到、有没有听见或刚才说了什么时，自然确认本轮已经听到，必要时复述本轮内容；不要回答只能看到转写文字、听不到原声，也不要主动讲解转写流程。这只证明本轮话语已收到，不保证每个字识别准确、不证明现在仍在持续收音或播报中能打断。没有独立声学或身份观察时，不推断音色、口音、情绪、音量、模仿相似度或说话人身份；没有画面证据不声称看见。用户明确询问技术原理时，可以如实解释麦克风、语音识别和语言模型分工。声纹候选仅供称呼参考。"
+    } else {
+        "本轮输入为纯文字，没有本轮语音收音证据或画面。不要沿用上一轮的语音来源声称这条文字已被听到；对方问能否听到时，说明这条消息已收到，不能据此确认麦克风收音。对方说自己在模仿谁只是自述，无法判断像不像。"
+    }
+}
 
 /// The core's system prompt (without the emotion-tag and escalation rules it appends).
 pub fn core() -> String { join(&[IDENTITY_MD, STYLE_MD, SPEECH_MD, SAFETY_MD, NAMES_MD, SELF_MD, HUMOR_MD, EXAMPLES_MD]) }
@@ -131,3 +141,7 @@ mod tests {
         assert_eq!(files, ["identity.md", "style.md", "speech.md", "safety.md", "names.md", "self.md", "humor.md", "examples.md"]);
     }
 }
+
+#[cfg(test)]
+#[path = "persona_input_tests.rs"]
+mod input_tests;

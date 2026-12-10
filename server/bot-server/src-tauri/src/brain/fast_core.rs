@@ -1,7 +1,7 @@
 //! Default conversational brain: the vendored Xiaodai core (`server/xiaodai-core`).
 //!
-//! Ordinary spoken turns go text-in (ASR or console) to the core, which races Codex
-//! gpt-6-luna against the App's managed HTTP routes and streams spoken-length sentences.
+//! Ordinary spoken turns go text-in (ASR or console) to Luna with native search
+//! and typed host tools; explicit dual/http-only modes retain managed HTTP routes.
 //! Each sentence starts local TTS while the rest is still being generated; the finished
 //! sentences become the frozen presentation segments, so delivery, receipts and the daily
 //! record stay exactly as for OpenCode replies. OpenCode remains the harness for tools,
@@ -24,7 +24,7 @@ pub const ESCALATE_MARK: &str = "〔转交〕";
 pub const PROVIDER_ID: &str = "xiaodai-core";
 
 const ESCALATION: &str = "讲故事、聊天、解释道理、出主意这类不需要工具的请求由你自己回答，用户要求时可以多说几句。只有确实需要上网搜索或查实时信息、画图或展示图片、打印、准备文件或练习资料、带图的分段讲解、播放媒体、设提醒或其他需要工具和后台任务的事情，才只回复「〔转交〕」这几个字，不要说别的，会由更合适的助手接手。";
-const CODEX_EXTRA: &str = "不要调用工具，也不要读写文件；需要工具的事按上面的规则转交。";
+
 
 /// Unambiguous requests that need OpenCode's tools, tasks or presentation path.
 /// Ambiguous single words (任务, 提醒, 最新, 演示, 播放, 资料…) are not here: they
@@ -60,7 +60,7 @@ fn needs_tools(transcript: &str) -> bool {
 pub struct FastCoreConfig {
     /// Default true: ordinary turns use the core; false restores OpenCode for every turn.
     pub enabled: bool,
-    /// `dual` (default: Luna first, HTTP race after 2 s), `codex-only` or `http-only`.
+    /// `codex-only` (default: Luna owns conversation and tools), optional `dual` or `http-only`.
     pub mode: String,
     /// Hand tool/task requests to OpenCode (pre-route + the core's own escalation reply).
     pub escalate_to_opencode: bool,
@@ -79,7 +79,7 @@ pub struct FastCoreConfig {
 
 impl Default for FastCoreConfig {
     fn default() -> Self {
-        Self { enabled: true, mode: "dual".into(), escalate_to_opencode: true, memory_context_chars: 6000,
+        Self { enabled: true, mode: "codex-only".into(), escalate_to_opencode: true, memory_context_chars: 6000,
             turn_timeout_ms: 60_000, codex_binary: None, codex_model: None, grok_bot_delegation: false }
     }
 }
@@ -118,7 +118,9 @@ pub fn core_config(cfg: &FastCoreConfig, harness: &HarnessConfig, runtime_dir: &
     let mut codex = base.codex.clone();
     codex.binary = cfg.codex_binary.clone();
     if let Some(model) = &cfg.codex_model { codex.model = model.clone(); }
-    codex.instructions = format!("{prompt}\n{CODEX_EXTRA}");
+    codex.instructions = format!("{}\n{}\n{}",super::persona::core(),super::emotion::prompt_rule(),super::luna_tools::INSTRUCTIONS);
+    codex.companion_tools=true;
+    codex.dynamic_tools=super::luna_tools::specifications();
     codex.grok_bot.enabled = cfg.grok_bot_delegation && codex.grok_bot.enabled;
     let dir = runtime_dir.join("xiaodai-core");
     let mut health = base.health.clone();
@@ -244,6 +246,13 @@ impl FastCore {
 
     pub fn core(&self) -> xd::Core { self.core.read().map(|c| c.clone()).unwrap_or_else(|p| p.into_inner().clone()) }
 
+    #[cfg(test)]
+    pub(super) fn use_codex_connector(&self,connector:xd::codex::Connector){
+        let mut cfg=core_config(&self.config,&HarnessConfig::default(),&std::env::temp_dir().join("xiaodai-tool-fixture"));
+        cfg.mode=xd::EngineMode::CodexOnly;cfg.codex.prime_threads=false;
+        *self.core.write().unwrap()=xd::Core::with_codex_connector(cfg,connector).unwrap();
+    }
+
     // Only the inference endpoint is substituted in local gateway integration tests.
     #[cfg(all(test, target_os = "macos"))]
     pub(super) fn use_loopback_model(&self, port: u16) {
@@ -319,7 +328,7 @@ impl FastCore {
         if private_scope { return Err("private_scope"); }
         if pending_tasks { return Err("pending_task_input"); }
         let text = transcript.to_lowercase();
-        if self.config.escalate_to_opencode && needs_tools(&text) { return Err("tool_request"); }
+        if self.config.mode=="http-only" && self.config.escalate_to_opencode && needs_tools(&text) { return Err("tool_request"); }
         Ok(())
     }
 
@@ -481,6 +490,9 @@ pub(super) struct LiveSpeech<'a> {
     pub evening:bool,
     pub supplement:bool,
     pub luna_input:Option<LunaInput>,
+    pub tools:Option<super::luna_tools::Scope>,
+    pub device_control:Option<super::luna_tools::DeviceControl>,
+    tool_started:bool,
     reservation:Option<Reservation>,
     /// The turn's start, for content-free milestones (first sentence, first TTS audio).
     pub origin: std::time::Instant,
@@ -490,7 +502,7 @@ pub(super) struct LiveSpeech<'a> {
 impl<'a> LiveSpeech<'a> {
     pub fn new(output: Option<tokio::sync::mpsc::Sender<super::gateway::TurnUpdate>>,
                context: super::presentation::PlanContext, sources: &'a [String], reservation:Option<Reservation>) -> Self {
-        Self { output, context, sources, sent:0, spoken:Vec::new(), acknowledge:false, evening:false, supplement:false, luna_input:None, reservation,
+        Self { output, context, sources, sent:0, spoken:Vec::new(), acknowledge:false, evening:false, supplement:false, luna_input:None, tools:None, device_control:None, tool_started:false, reservation,
             origin:std::time::Instant::now(), marks:BTreeMap::new() }
     }
 
@@ -503,8 +515,8 @@ impl<'a> LiveSpeech<'a> {
     }
 
     fn escalate(&self, reason: &'static str, turn_id: &str, audio: &HashMap<String,Value>) -> Result<FastResult, String> {
-        if self.sent == 0 { return Ok(FastResult::Escalate(reason)); }
-        let apology=super::voice_lines::partial_apology(reason,turn_id);
+        if self.sent == 0 && !self.tool_started { return Ok(FastResult::Escalate(reason)); }
+        let apology=if self.tool_started {"刚才的工具调用没能完整结束，我先不重复操作。你可以继续问我结果。"}else{super::voice_lines::partial_apology(reason,turn_id)};
         let mut segments=self.spoken.clone();
         segments.push((apology.to_owned(),"shy"));
         let text=segments.iter().map(|s|s.0.as_str()).collect::<String>();
@@ -567,7 +579,7 @@ impl<'a> LiveSpeech<'a> {
 impl Brain {
     /// One core turn. Cancelling (dropping) this future drops the core `Turn`, which
     /// interrupts Luna (`turn/interrupt`) and aborts HTTP streams at once.
-    pub(super) async fn fast_turn(&self, turn_id: &str, transcript: &str, context: String, delta: Option<String>, speak: bool, live: &mut LiveSpeech<'_>) -> Result<FastResult, String> {
+    pub(super) async fn fast_turn(self:&Arc<Self>, turn_id: &str, transcript: &str, context: String, delta: Option<String>, speak: bool, live: &mut LiveSpeech<'_>) -> Result<FastResult, String> {
         let quick=self.config.responsive.quick_decouple;
         let _admission=if quick {Some(self.fast.admit()?)}else{None};
         let claim=live.reservation.take().and_then(|r|r.0.lock().ok()?.take());
@@ -614,12 +626,41 @@ impl Brain {
         let mut pending_tag: Option<&'static str> = None;
         let escalate = self.fast.config.escalate_to_opencode;
         let mut done = None;
+        let mut tool_evidence=Vec::new();
+        let mut tool_calls=0usize;
         let ack_delay=tokio::time::sleep(Duration::from_millis(550));
         tokio::pin!(ack_delay);
         while done.is_none() || !tts.is_empty() {
             tokio::select! {
                 event = turn.next(), if done.is_none() => match event {
                     None => return Err("brain_core_closed".into()),
+                    Some(xd::Event::Tool(call)) => {
+                        live.tool_started=true;
+                        tool_calls+=1;
+                        if call.is_cancelled() || tool_calls>12 || live.device_control.is_some() {
+                            call.respond(json!({"stage":"unavailable","code":"tool_limit_or_turn_closed"}),false);
+                            continue;
+                        }
+                        let (receipt,control)=if let Some(scope)=live.tools.as_ref() {
+                            super::luna_tools::execute(self,scope,&call.name,call.arguments.clone(),transcript).await
+                        }else{(json!({"stage":"unavailable","code":"tool_scope_missing"}),None)};
+                        self.emit("assistant.receipt",Some(turn_id),json!({"tool":call.name,"receipt":receipt}));
+                        if self.memory.journal_receipt(turn_id,"luna_tool",receipt.clone(),&format!("luna-tool-{turn_id}-{tool_calls}")).is_err(){self.emit("tool.receipt.failed",Some(turn_id),json!({"code":"receipt_store_failed"}));}
+                        if !call.is_cancelled(){live.device_control=control;}
+                        call.respond(receipt,true);
+                        if let Some(control)=live.device_control {
+                            turn.cancel();
+                            let speech=if control==super::luna_tools::DeviceControl::Sleep{"好，我先休息了。"}else{"好，下次聊。"};
+                            let reply=HarnessReply{text:speech.into(),provider_id:PROVIDER_ID.into(),model_id:"luna-device-control".into(),session_id:String::new(),
+                                structured:Some(json!({"speech":speech,"expression":"sleepy","cards":[],"outcome":"answered","effect":"none"})),evidence:vec![]};
+                            return Ok(FastResult::Reply(Box::new(FastReply{reply,audio:HashMap::new(),summary:json!({"engine":PROVIDER_ID,"winner_engine":"codex","outcome":"device_control_requested","tool_calls":tool_calls})})));
+                        }
+                    },
+                    Some(xd::Event::ToolEvidence(evidence)) => {
+                        live.tool_started=true;
+                        self.emit("brain.search",Some(turn_id),evidence.clone());
+                        if tool_evidence.len()<32 {tool_evidence.push(evidence);}
+                    },
                     Some(xd::Event::FirstToken { route, ms }) => {
                         live.acknowledge=false;
                         // Same content-free milestone the OpenCode harness emits.
@@ -691,7 +732,8 @@ impl Brain {
             }
         };
         let (text,timings)=done.ok_or("brain_core_closed")?;
-        let text=super::emotion::strip(&text);
+        let source_text=text.clone();
+        let text=xd::splitter::speech_text(&super::emotion::strip(&text));
         if escalate && text.contains(ESCALATE_MARK) {
             self.fast.record(json!({"engine":PROVIDER_ID,"outcome":"escalated","reason":"core_requested"}));
             return live.escalate("core_requested",turn_id,&audio);
@@ -701,6 +743,9 @@ impl Brain {
         let mut text=if limited {segments.iter().map(|s|s.0.as_str()).collect::<String>()} else {text};
         let outcome=if limited {"partial"} else {"answered"};
         let mut summary = summary(&timings, outcome);
+        if !tool_evidence.is_empty(){summary["cited_source_text"]=json!(source_text.clone());}
+        summary["tool_evidence"]=json!(tool_evidence.clone());
+        summary["tool_calls"]=json!(tool_calls);
         summary["sentences"] = json!(sentences.len());
         summary["tts_prefetched"] = json!(audio.len());
         summary["stateless_fallback"] = json!(stateless);
@@ -709,6 +754,11 @@ impl Brain {
         let expression = segments.first().map(|s| s.1).unwrap_or_else(|| super::emotion::from_keywords(&text));
         let mut structured = json!({"speech":text,"expression":expression,"cards":[],"outcome":outcome,"effect":"none",
             "presentation":{"segments":segments.iter().map(|(s,e)| json!({"speech":s,"expression":e,"visual":{"kind":"none"},"visual_required":false})).collect::<Vec<_>>()}});
+        if !tool_evidence.is_empty() {
+            // Static text only: citations must not become an automatically loaded
+            // web frame or an authorization to execute a device action.
+            structured["cards"]=json!([{"kind":"text","title":"检索回答与参考链接","body":source_text,"url":null}]);
+        }
         if !limited {
             if let Some(speech)=super::teaching_visuals::append(&mut structured,transcript,&self.config.presentation.media_preference,self.config.presentation.max_segments) {
                 // Append only: already frozen/live sentences keep their exact content
@@ -807,7 +857,7 @@ mod tests {
         assert_eq!(glm.base_url, harness.routes[0].base_url.clone().unwrap());
         assert_eq!(glm.api_key_env, "GLM_CODING_PLAN_API_KEY");
         assert_eq!(cfg.routes[1].extra_body["thinking"]["type"], "disabled", "fast DeepSeek body");
-        assert_eq!(cfg.mode, xd::EngineMode::Dual, "dual stays the default");
+        assert_eq!(cfg.mode, xd::EngineMode::CodexOnly, "Luna owns semantic tool selection");
         assert_eq!(cfg.http_network, xd::HttpNetwork::ActiveInterface);
         assert_eq!(cfg.workspace_root, dir.join("xiaodai-core/workspace"));
         assert_eq!(cfg.health.log_path, Some(dir.join("xiaodai-core/latency.jsonl")));
@@ -821,16 +871,16 @@ mod tests {
         let fast = FastCore::new(&FastCoreConfig::default(), &HarnessConfig::default(), &dir).unwrap();
         assert_eq!(fast.route("今天心情怎么样", false, false), Ok(()));
         assert_eq!(fast.route("讲个画家的故事", false, false), Ok(()));
-        assert_eq!(fast.route("给我画一只小狗", false, false), Err("tool_request"));
-        assert_eq!(fast.route("帮我打印这份练习纸", false, false), Err("tool_request"));
-        assert_eq!(fast.route("Search the news", false, false), Err("tool_request"));
+        assert_eq!(fast.route("给我画一只小狗", false, false), Ok(()));
+        assert_eq!(fast.route("帮我打印这份练习纸", false, false), Ok(()));
+        assert_eq!(fast.route("Search the news", false, false), Ok(()));
         for chat in ["今天的任务好难","妈妈提醒我喝水","我最新的玩具是恐龙","这个视频里的恐龙好可爱","昨天的新闻里有只熊猫",
             "今天天气真好","老师演示了一个实验","我在看资料","照片里的我好小","后台是什么意思","我画画得好吗"] {
             assert_eq!(fast.route(chat, false, false), Ok(()), "{chat}");
         }
         for tool in ["提醒我明天带伞","帮我设个提醒","播放小猪佩奇的视频","放首歌给我听","今天天气怎么样","明天会下雨吗",
             "查一下恐龙有多大","今天有什么新闻","给我看看恐龙的图片","帮我做一份练习题","what's the weather"] {
-            assert_eq!(fast.route(tool, false, false), Err("tool_request"), "{tool}");
+            assert_eq!(fast.route(tool, false, false), Ok(()), "{tool}");
         }
         assert_eq!(fast.route("你好", true, false), Err("private_scope"));
         assert_eq!(fast.route("三点", false, true), Err("pending_task_input"));

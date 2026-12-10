@@ -1,12 +1,6 @@
 //! Short in-character lines 小呆 says instead of a technical error. The exact
 //! error code stays in the console journal and the device log.
 
-const RETRY: &[(&str, &str)] = &[
-    ("我没听清，再说一遍好吗？", "confused"),
-    ("咦，刚才好像没听到，再说一次吧。", "curious"),
-    ("嗯？声音有点小，再说一遍呀。", "curious"),
-    ("我刚刚走神了，你再说一次好吗？", "shy"),
-];
 const OOPS: &[(&str, &str)] = &[
     ("哎呀，我脑袋卡住了，再说一遍好吗？", "confused"),
     ("糟糕，我刚才没想出来，再问我一次吧。", "shy"),
@@ -32,7 +26,7 @@ fn pick<T: Copy>(pool: &[T], seed: &str) -> T {
 pub fn failure_line(error: &str, seed: &str) -> Option<(&'static str, &'static str)> {
     let code = error.split(':').next().unwrap_or("").trim();
     if matches!(code, "asr_no_speech" | "no_speech" | "audio_too_quiet" | "audio_too_short") {
-        return Some(pick(RETRY, seed));
+        return None; // Empty input must not claim the TTS/playback lane.
     }
     // Repeating the question cannot fix missing credentials or unavailable
     // providers. Do not imply that we heard nothing or merely forgot the answer.
@@ -58,7 +52,11 @@ mod tests {
 
     #[test]
     fn failures_map_to_in_character_lines_or_stay_captions() {
-        assert!(RETRY.iter().any(|l| Some(*l) == failure_line("asr_no_speech", "t1")));
+        for code in ["asr_no_speech", "no_speech", "audio_too_quiet", "audio_too_short"] {
+            for seed in ["t1", "t2"] {
+                assert_eq!(failure_line(&format!("{code}: detail"), seed), None);
+            }
+        }
         assert!(OOPS.iter().any(|l| Some(*l) == failure_line("brain_core_closed", "t1")));
         assert_eq!(failure_line("all_routes_unavailable", "t1"),
             Some(("我需要的服务现在不可用，请在 Mac 上检查模型设置。", "confused")));
@@ -68,9 +66,9 @@ mod tests {
         }
         assert_eq!(partial_apology("core_requested", "t"), PARTIAL_HANDOFF);
         assert!(PARTIAL.contains(&partial_apology("core_timeout", "t")));
-        let varied: std::collections::HashSet<_> = (0..20).map(|i| failure_line("asr_no_speech", &format!("turn-{i}"))).collect();
+        let varied: std::collections::HashSet<_> = (0..20).map(|i| failure_line("brain_core_closed", &format!("turn-{i}"))).collect();
         assert!(varied.len() > 1, "varies across turns");
-        let all = RETRY.iter().chain(OOPS).map(|l| l.1);
+        let all = OOPS.iter().map(|l| l.1);
         assert!(all.into_iter().all(|e| crate::face_catalog_generated::EXPRESSION_IDS.contains(&e)));
     }
 }

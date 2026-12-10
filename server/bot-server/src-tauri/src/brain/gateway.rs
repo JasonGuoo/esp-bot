@@ -257,6 +257,7 @@ impl RetiredReminder {
 }
 
 struct Engagement {
+    sleep_supported:bool,
     conversation_id:String,
     token:RuntimeToken,
     last_turn:Option<u32>,
@@ -264,7 +265,7 @@ struct Engagement {
     /// When the explicit wake opened the session; the device plays its own wake reply then.
     opened:Instant,
     output:Option<DeviceOutput>,
-    /// One spoken retry is enough; repeated noise must not keep the mic open.
+    /// One silent input retry is enough; repeated noise must not keep the mic open.
     input_failures:u8,
     /// An unprompted line's offer id: a speaker-only session that never takes input.
     proactive:Option<u32>,
@@ -433,7 +434,7 @@ impl DisplayResult {
 }
 struct Playback {
     turn_id:String, stream_id:u32, token:RuntimeToken, pcm:Vec<u8>, offset:usize, sequence:u32,
-    hardware_receipts:bool, ready:bool, sent_complete:bool, hardware_started:bool,
+    hardware_receipts:bool, ready:bool, sent_complete:bool, hardware_started:bool, transport_failed:bool,
     created:Instant, ready_at:Option<Instant>,ready_timeout:Duration,
 }
 impl Playback {
@@ -451,6 +452,7 @@ impl Playback {
         // stream lease until its hardware terminal report or timeout. Closing
         // the media socket during a local stop can race that WSS report.
         self.ready=false;
+        self.transport_failed=true;
         json!({"v":3,"type":"event","event":"audio.cancelled","stream_id":self.stream_id,
             "runtime":self.token,"code":"plain_audio_disconnected"})
     }
@@ -674,6 +676,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                 }
             }
         }
+        let playback_transport=plain.as_ref().map(|transport|transport.outgoing.clone());
         tokio::select! {
             _=shutdown.changed()=>break,
             change=reminder_revocations.recv()=>{next_reminder_revocation=Some(change.unwrap_or(None));},
@@ -939,6 +942,27 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                     context=None;first_speech=None;supplement=None;audio=None;plain=None;engagement=None;display_result=None;delivery=None;
                 }
             },
+            // The last PCM frame being queued is not proof it reached the
+            // board. Observe the transport worker even after sent_complete;
+            // otherwise EOF here waits for the entire playback deadline.
+            _=async {
+                match playback_transport.as_ref() {
+                    Some(sender)=>sender.closed().await,
+                    None=>std::future::pending().await,
+                }
+            }, if playback.as_ref().is_some_and(|clip|!clip.transport_failed &&
+                plain.as_ref().is_some_and(|transport|!transport.finish_written(clip.stream_id)))=>{
+                let clip=playback.as_mut().ok_or("playback_missing")?;
+                // E can finish while select is waiting. Closing PCM after E is
+                // legal; the independent WSS hardware receipt still decides.
+                if plain.as_ref().is_some_and(|transport|transport.finish_written(clip.stream_id)){continue;}
+                brain.emit("device.audio",Some(&clip.turn_id),json!({"device_id":device_id,
+                    "status":"unconfirmed","code":"plain_audio_disconnected","runtime":clip.token}));
+                let event=clip.transport_lost();
+                if send(&mut socket,Message::Text(event.to_string())).await.is_err(){break;}
+                // Keep the exact lease for its terminal hardware receipt. Do
+                // not drop `plain` and silently switch this turn to WSS PCM.
+            },
             _=audio_clock.tick(), if playback.is_some()=>{
                 let clip=playback.as_mut().ok_or("playback_missing")?;
                 if clip.expired() {
@@ -1066,6 +1090,22 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                     let turn = active.take().expect("matching active turn");
                     match completed.result {
                         Ok(mut output)=>{
+                            if let Some(control)=output.device_control {
+                                // Only this still-active foreground turn can close its activation.
+                                if !engagement.as_ref().is_some_and(|s|s.token==completed.token){continue;}
+                                let code=if control==super::luna_tools::DeviceControl::Sleep{"sleep"}else{"goodbye"};
+                                fence_gen=fence_gen.saturating_add(1);pending_preps.clear();
+                                retire_outputs(&brain,&mut held,delivery.as_ref().map(|d|d.lease_id.clone()));
+                                if let Some(session)=&engagement{brain.closing.clear(&session.conversation_id);}
+                                inflight_lead=None;pending_lead=None;pending_reminder=None;
+                                supplement=None;engagement=None;audio=None;playback=None;plain=None;display_result=None;delivery=None;
+                                context=None;first_speech=None;
+                                send(&mut socket,Message::Text(json!({"v":3,"type":"response","id":completed.id,"ok":true,"runtime":completed.token,
+                                    "payload":{"control_requested":code,"presentation_pending":true}}).to_string())).await?;
+                                send(&mut socket,Message::Text(json!({"v":3,"type":"event","event":"session.expired","runtime":completed.token,"code":code}).to_string())).await?;
+                                brain.emit("device.control_requested",Some(&completed.turn_id),json!({"device_id":device_id,"action":code}));
+                                continue;
+                            }
                             if let Some(session)=engagement.as_mut(){session.input_failures=0;}
                             if engagement.as_ref().and_then(|e|e.output.as_ref()).is_some_and(|o|o.presentation) {
                                 let activation=engagement.as_ref().ok_or("explicit_session_required")?.conversation_id.clone();
@@ -1194,7 +1234,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                 playback_receipt=None;
                                 let now=Instant::now();
                                 playback=Some(Playback{turn_id:completed.turn_id,stream_id,token:completed.token,pcm,offset:0,sequence:0,
-                                    hardware_receipts,ready:!hardware_receipts,sent_complete:false,hardware_started:false,
+                                    hardware_receipts,ready:!hardware_receipts,sent_complete:false,hardware_started:false,transport_failed:false,
                                     created:now,ready_at:if hardware_receipts{None}else{Some(now)},
                                     ready_timeout:Duration::from_secs(if display_result.as_ref().is_some_and(|r|r.image.is_some()){30}else{5})});
                                 audio_clock.reset();
@@ -1221,10 +1261,15 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                             // A lead already sent counts as spoken, so a failure uses the same
                             // live_answer_interrupted cancel as an acknowledgement.
                             let presentation=engagement.as_ref().and_then(|e|e.output.as_ref()).is_some_and(|o|o.presentation);
-                            let wants_failure_speech=completed.audio_requested && presentation && turn.prefix.is_empty();
+                            // Decide before spawning preparation: quiet/empty input must not
+                            // enqueue TTS, a playback lease, or a failure-speech job.
+                            let wants_failure_speech=completed.audio_requested && presentation && turn.prefix.is_empty()
+                                && !empty_input_error(&error);
                             let heard=remembered_transcript(&brain,&completed.turn_id);
                             let activation_id=engagement.as_ref().map(|session| session.conversation_id.clone()).unwrap_or_default();
-                            apply_turn_delivery(&brain, &activation_id, &heard, &mut pending_lead).await;
+                            if !empty_input_error(&error) {
+                                apply_turn_delivery(&brain, &activation_id, &heard, &mut pending_lead).await;
+                            }
                             if wants_failure_speech && brain.config.responsive.quick_decouple && turn.prefix.is_empty() && !turn.acknowledgement_sent {
                                 if let Some(lead)=pending_lead.take() {
                                     let activation_id=engagement.as_ref().map(|session|session.conversation_id.clone()).unwrap_or_default();
@@ -1398,7 +1443,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                         }
                                     }
                                     context=None;first_speech=None;supplement=None;
-                                    engagement=Some(Engagement{conversation_id:conversation_id.clone(),token,last_turn:None,last_user:Instant::now(),opened:Instant::now(),output,input_failures:0,proactive});
+                                    engagement=Some(Engagement{sleep_supported:frame.payload["device_control_version"]==1,conversation_id:conversation_id.clone(),token,last_turn:None,last_user:Instant::now(),opened:Instant::now(),output,input_failures:0,proactive});
                                     Ok(response)
                                 },
                                 "assistant.supplement"|"assistant.cancel"|"session.close"=>{
@@ -1569,6 +1614,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                     let stream=stream_id(&frame.payload)?;
                                     let clip=playback.as_mut().filter(|clip|clip.hardware_receipts && clip.current(token,stream))
                                         .ok_or("audio_playback_stale")?;
+                                    if clip.transport_failed {return Err("plain_audio_disconnected".into());}
                                     if !clip.ready {
                                         clip.ready=true;clip.ready_at=Some(Instant::now());audio_clock.reset();
                                         brain.emit("device.audio",Some(&clip.turn_id),json!({"device_id":device_id,
@@ -2111,12 +2157,14 @@ async fn begin_foreground_turn(
     let acknowledge = slow_ack_eligible(live_output.is_some() && from_audio, session.opened.elapsed(), last_ack.map(|when| when.elapsed()));
     let started_id = id.clone();
     let accepted_id = request_id.clone();
+    let current_device_id=device_id.to_owned();
+    let sleep_supported=session.sleep_supported;
     let task = tokio::spawn(async move {
         let started = Instant::now();
         let result = match input_error {
             Some(error) => Err(error),
             None => turn_brain.turn_with(input, false, super::DeviceWork {
-                output: live_output, candidate, supplement, acknowledge, context: shared_context,
+                output: live_output, candidate, supplement, acknowledge, context: shared_context, device_id:Some(current_device_id), sleep_supported,
                 spoken_device: audio_requested && compact,
             }).await,
         };
@@ -2345,6 +2393,8 @@ async fn send(
 mod tests {
     use super::*;
 
+    mod playback_disconnect { include!("gateway/playback_disconnect_tests.rs"); }
+
     #[cfg(target_os = "macos")]
     mod simulator { include!("gateway/simulator_test.rs"); }
 
@@ -2406,6 +2456,46 @@ mod tests {
         assert!(messages.iter().any(|m|m["id"]=="original-commit" && m["error"]["code"]=="plain_audio_disconnected"),"{messages:?}");
         assert!(!messages.iter().any(|m|m["event"]=="turn.accepted"));
         brain.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_audio_is_silent_with_one_retry_and_fresh_activation_resets_it() {
+        use base64::{Engine,engine::general_purpose::STANDARD};
+        for quick in [false,true] { for live in [false,true] {
+            let (brain,mut socket,_,token)=presented_session(quick,live).await;
+            // Even a previously cached retry clip must never be offered.
+            let wav=json!({"wav_base64":STANDARD.encode(media::pcm_wav(&[0;640])),"duration_ms":20});
+            for line in ["我没听清，再说一遍好吗？","咦，刚才好像没听到，再说一次吧。","嗯？声音有点小，再说一遍呀。","我刚刚走神了，你再说一次好吗？"] {
+                brain.failure_audio.lock().await.insert(line.into(),wav.clone());
+            }
+            let mut current=token.clone();
+            for attempt in 0..3 {
+                if attempt==2 {
+                    current=json!({"epoch":20,"session_id":22,"turn_id":1,"focus_generation":0});
+                    let opened=send_request(&mut socket,"fresh-open","session.open",&json!({"activation":"touch","runtime":current,
+                        "output":{"version":1,"audio":true,"cards":["text"],"presentation":{"version":1,"frame_ack":true},"live_turns":live}})).await;
+                    assert_eq!(opened["ok"],true,"fresh activation must recover: {opened}");
+                }
+                current["epoch"]=json!(current["epoch"].as_u64().unwrap()+1);
+                current["turn_id"]=json!(current["turn_id"].as_u64().unwrap()+1);
+                let begin=send_request(&mut socket,&format!("silent-begin-{attempt}"),"audio.begin",&json!({"stream_id":190+attempt,
+                    "format":"pcm_s16le","sample_rate":16000,"channels":1,"runtime":current})).await;
+                assert_eq!(begin["ok"],true,"{begin}");
+                socket.send(Message::Binary(media::output_frame(190+attempt,0,&[0;640]))).await.unwrap();
+                let id=format!("silent-commit-{attempt}");
+                socket.send(Message::Text(json!({"v":3,"type":"request","id":id,"method":"audio.commit",
+                    "payload":{"stream_id":190+attempt,"frames":1,"runtime":current}}).to_string())).await.unwrap();
+                let frames=read_until(&mut socket,Duration::from_secs(2),|m|(m["type"]=="response" && m["id"]==id) || m["event"]=="session.expired" || m["event"]=="presentation.segment").await;
+                assert!(!frames.iter().any(|m|m["event"]=="presentation.segment" || m.get("audio").is_some_and(|a|!a.is_null()) || m["payload"]["presentation_pending"]==true),"quiet input occupied playback: {frames:?}");
+                if attempt==1 {
+                    assert!(frames.iter().any(|m|m["event"]=="session.expired" && m["code"]=="asr_retry_exhausted" && m["runtime"]==current),"{frames:?}");
+                } else {
+                    assert!(frames.iter().any(|m|m["id"]==id && m["error"]["code"]=="asr_no_speech"),"{frames:?}");
+                    assert!(!frames.iter().any(|m|m["event"]=="session.expired"));
+                }
+            }
+            let dir=dir_of(&brain);brain.stop().await.unwrap();drop(brain);let _=std::fs::remove_dir_all(dir);
+        }}
     }
 
     #[tokio::test]
@@ -2528,7 +2618,7 @@ mod tests {
     #[test]
     fn consecutive_empty_input_ends_after_one_retry_but_other_failures_reset_it() {
         let token=RuntimeToken{epoch:7,session_id:12,turn_id:1,focus_generation:0};
-        let mut session=Engagement{conversation_id:"device-test".into(),token,opened:Instant::now(),
+        let mut session=Engagement{sleep_supported:false,conversation_id:"device-test".into(),token,opened:Instant::now(),
             proactive:None,last_turn:None,last_user:Instant::now(),output:None,input_failures:0};
         assert!(!session.failed_input_exhausted("no_speech: empty transcription"));
         assert!(session.failed_input_exhausted("audio_too_quiet: low energy"));
@@ -2540,7 +2630,7 @@ mod tests {
     #[test]
     fn runtime_leases_advance_without_reopening_the_conversation() {
         let first = RuntimeToken { epoch: 7, session_id: 12, turn_id: 1, focus_generation: 0 };
-        let mut session = Engagement { conversation_id: "device-test".into(), token: first, opened: Instant::now(), proactive: None,
+        let mut session = Engagement { sleep_supported:false, conversation_id: "device-test".into(), token: first, opened: Instant::now(), proactive: None,
             last_turn: None, last_user: Instant::now(), output: None, input_failures:0 };
         assert!(session.check_token(first).is_ok());
         session.last_turn = Some(1);
@@ -2561,7 +2651,7 @@ mod tests {
     #[test]
     fn silent_output_is_explicit_and_caption_respects_utf8_boundary() {
         let token = RuntimeToken { epoch: 7, session_id: 12, turn_id: 1, focus_generation: 0 };
-        let mut session = Engagement { conversation_id: "device-test".into(), token, opened: Instant::now(), proactive: None,
+        let mut session = Engagement { sleep_supported:false, conversation_id: "device-test".into(), token, opened: Instant::now(), proactive: None,
             last_turn: None, last_user: Instant::now(), output: None, input_failures:0 };
         assert_eq!(device_turn_input(&session,"old".into(),Some("hello".into()),None).speak,Some(true));
         session.output=DeviceOutput::negotiate(&json!({"output":{"version":1,"audio":true,"cards":["text"]}})).unwrap();
@@ -2574,7 +2664,7 @@ mod tests {
         session.output=DeviceOutput::negotiate(&json!({"output":{"version":1,"audio":false,"cards":["text","image"],
             "image":{"mime":"image/jpeg","max_width":480,"max_height":272,"max_bytes":65536}}})).unwrap();
         assert!(device_turn_input(&session,"new".into(),Some("hello".into()),None).device_display);
-        let output=TurnOutput {
+        let output=TurnOutput {device_control:None,
             turn_id:"new".into(), conversation_id:"device-test".into(), transcript:"private".into(),
             scene:super::super::scene::Scene { speech:"字".repeat(200), expression:"happy".into(), cards:vec![] },
             provider_id:"provider".into(), model_id:"model".into(), harness_session_id:"session".into(),

@@ -373,7 +373,10 @@ for line in sys.stdin:
  r=json.loads(line)
  if r.get('payload',{}).get('text')=='slow':
   child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'])
-  (root/'child.pid').write_text(str(child.pid))
+  # Publish readiness only after the PID is complete; is_file() can otherwise
+  # race write_text() between file creation and its first write.
+  (root/'child.pid.tmp').write_text(str(child.pid))
+  (root/'child.pid.tmp').replace(root/'child.pid')
   time.sleep(30)
  print(json.dumps({'id':r['id'],'ok':True,'result':{'text':r.get('payload',{}).get('text'),'models':{'tts':{'backend':'fixture'}}}}),flush=True)
 "#).unwrap();

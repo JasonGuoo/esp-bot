@@ -76,7 +76,7 @@ impl Delivery {
             state:"prepared".into(),device_monotonic_ms:None,sample_position:None,detail:json!({"index":self.index})})?;
         if !current{return Err("presentation_lease_revoked".into());}
         let playback=pcm.map(|pcm|Playback{turn_id:self.turn_id.clone(),stream_id,token:self.token,pcm,offset:0,sequence:0,hardware_receipts:true,
-            ready:false,sent_complete:false,hardware_started:false,created:Instant::now(),ready_at:None,ready_timeout:Duration::from_secs(if image.is_some(){30}else{5})});
+            ready:false,sent_complete:false,hardware_started:false,transport_failed:false,created:Instant::now(),ready_at:None,ready_timeout:Duration::from_secs(if image.is_some(){30}else{5})});
         Ok(Some((json!({"v":3,"type":"event","event":"presentation.segment","runtime":self.token,"payload":payload}),playback,
             DisplayResult{token:self.token,turn_id:self.turn_id.clone(),source_turn_id:Some(self.plan.context.conversation_turn_id.clone()),output_lease_id:Some(self.lease_id.clone()),image,delivered:Instant::now()})))
     }
@@ -480,14 +480,17 @@ mod tests {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let dir=std::env::temp_dir().join(format!("xiaodai-failure-{}",uuid::Uuid::new_v4()));
         let brain=Brain::new(dir.clone(),None,Arc::new(|_|{})).unwrap();
-        let (line,_)=crate::brain::voice_lines::failure_line("asr_no_speech","turn-1").unwrap();
+        let (line,_)=crate::brain::voice_lines::failure_line("brain_core_closed","turn-1").unwrap();
         let wav=json!({"wav_base64":STANDARD.encode(crate::brain::media::pcm_wav(&[0;640])),"duration_ms":20});
         brain.failure_audio.lock().await.insert(line.into(),wav);
-        let (plan,segments)=prepare_failure(&brain,"turn-1","asr_no_speech").await.unwrap().expect("spoken");
+        let (plan,segments)=prepare_failure(&brain,"turn-1","brain_core_closed").await.unwrap().expect("spoken");
         assert_eq!(segments.len(),1);
         assert_eq!(segments[0].scene.speech,line);
         assert!(plan.segments[0].speech_asset_id.is_some());
         assert!(prepare_failure(&brain,"turn-1","cancelled").await.unwrap().is_none(),"cancellation stays silent");
+        for code in ["asr_no_speech", "no_speech", "audio_too_quiet", "audio_too_short"] {
+            assert!(prepare_failure(&brain,"quiet-turn",code).await.unwrap().is_none(),"{code} must not enter TTS even without a worker");
+        }
         drop(brain);
         let _=std::fs::remove_dir_all(dir);
     }

@@ -59,10 +59,18 @@ pub fn local_action(text:&str,snapshot:Option<&Snapshot>,profile:Option<&str>)->
     None
 }
 
-pub async fn dispatch(brain:&Arc<Brain>,mut ctx:TrustedActionContext,proposal:ActionProposal,text:&str)->ActionReceipt {
+pub async fn dispatch(brain:&Arc<Brain>,ctx:TrustedActionContext,proposal:ActionProposal,text:&str)->ActionReceipt {
+    dispatch_with_intent(brain,ctx,proposal,text,None).await
+}
+/// The native Luna tool call carries its contextual intent decision. Domain
+/// scope, schema, time bounds and transactional receipts remain mandatory.
+pub(super) async fn dispatch_semantic(brain:&Arc<Brain>,ctx:TrustedActionContext,proposal:ActionProposal,text:&str,activation:&str)->ActionReceipt {
+    dispatch_with_intent(brain,ctx,proposal,text,Some(activation.to_owned())).await
+}
+async fn dispatch_with_intent(brain:&Arc<Brain>,mut ctx:TrustedActionContext,proposal:ActionProposal,text:&str,activation:Option<String>)->ActionReceipt {
     let id=proposal.capability_id.clone();let at=crate::time::now_ms() as i64;
     let requested_text=proposal.parameters.get("text").cloned();
-    let result=dispatch_inner(brain,&mut ctx,proposal,text).await;
+    let result=dispatch_inner(brain,&mut ctx,proposal,text,activation).await;
     match result {
         Ok((stage,mut result))=>{
             if id=="reminder.create" && stage==ReceiptStage::Applied {if let Some(text)=requested_text {result["reminder_text"]=text;}}
@@ -73,7 +81,8 @@ pub async fn dispatch(brain:&Arc<Brain>,mut ctx:TrustedActionContext,proposal:Ac
     }
 }
 
-async fn dispatch_inner(brain:&Arc<Brain>,ctx:&mut TrustedActionContext,p:ActionProposal,text:&str)->Result<(ReceiptStage,Value),String> {
+async fn dispatch_inner(brain:&Arc<Brain>,ctx:&mut TrustedActionContext,p:ActionProposal,text:&str,activation:Option<String>)->Result<(ReceiptStage,Value),String> {
+    let semantic=activation.is_some();
     if ctx.catalog_version!=CATALOG_VERSION || ctx.service_epoch!=brain.assistant.service_epoch {return Err("action_epoch_changed".into());}
     if p.capability_id=="capability.list" {
         let _:Empty=parse(p.parameters)?;if p.target_handle.is_some(){return Err("action_target_invalid".into());}
@@ -100,20 +109,20 @@ async fn dispatch_inner(brain:&Arc<Brain>,ctx:&mut TrustedActionContext,p:Action
     let hash=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!({"capability_id":p.capability_id,"parameters":p.parameters,"target_handle":p.target_handle})).map_err(|_|"action_schema_invalid")?));
     let action=match p.capability_id.as_str(){
         "reminder.create"=>{
-            if p.target_handle.is_some() || !explicit_create(text){return Err("reminder_explicit_intent_required".into());}
+            if p.target_handle.is_some() || (!semantic && !explicit_create(text)){return Err("reminder_explicit_intent_required".into());}
             let args:CreateReminder=parse(p.parameters)?;
-            if args.text.trim().is_empty() || !text.contains(args.text.trim()) {return Err("reminder_text_needs_clarification".into());}
-            let due=resolve_time(&args,text,&snapshot,chrono::DateTime::from_timestamp_millis(crate::time::now_ms() as i64).ok_or("clock_unavailable")?)?;
+            if args.text.trim().is_empty() || args.text.chars().count()>80 || (!semantic && !text.contains(args.text.trim())) {return Err("reminder_text_needs_clarification".into());}
+            let due=resolve_time_for_intent(&args,text,&snapshot,chrono::DateTime::from_timestamp_millis(crate::time::now_ms() as i64).ok_or("clock_unavailable")?,semantic)?;
             ReminderAction::Create{text:args.text,due_at_ms:due}
         },
         "reminder.cancel"=>{
             let _:Empty=parse(p.parameters)?;
-            if !explicit_cancel(text){return Err("reminder_explicit_intent_required".into());}
+            if !semantic && !explicit_cancel(text){return Err("reminder_explicit_intent_required".into());}
             let handle=p.target_handle.as_deref().ok_or("reminder_target_needs_clarification")?;
             let id=handle.strip_prefix("reminder:").ok_or("action_target_invalid")?;
             let chosen=visible().find(|r|r.id==id).ok_or("reminder_not_in_scope")?;
             let pending=visible().filter(|r|r.state=="pending").collect::<Vec<_>>();
-            if pending.len()>1 && !text.contains(id) && (!text.contains(&chosen.text) || pending.iter().filter(|r|text.contains(&r.text)).count()!=1) {
+            if !semantic && pending.len()>1 && !text.contains(id) && (!text.contains(&chosen.text) || pending.iter().filter(|r|text.contains(&r.text)).count()!=1) {
                 return Err("reminder_target_needs_clarification".into());
             }
             ReminderAction::Cancel{id:id.into()}
@@ -127,6 +136,16 @@ async fn dispatch_inner(brain:&Arc<Brain>,ctx:&mut TrustedActionContext,p:Action
     let context=ctx.clone();let brain=Arc::clone(brain);let capability=p.capability_id;
     let work=tokio::task::spawn_blocking(move || {
         let _permit=permit;
+        // Recheck after the worker was scheduled. Cancellation before admission
+        // must never create a reminder. An already admitted durable effect can
+        // complete; cancellation retires output, not persisted history.
+        if let Some(activation)=activation {
+            let active=brain.active.lock().map_err(|_|"brain_state_poisoned")?;
+            if !brain.accepting.load(std::sync::atomic::Ordering::Acquire) || !active.get(&context.request_id)
+                .is_some_and(|a|a.conversation_id==activation && !*a.cancelled.borrow()) {
+                return Err("activation_expired".into());
+            }
+        }
         let operation=brain.tasks.accept_operation(&op_id,&capability,&context.source,context.private_profile_id.as_deref(),&hash)?;
         if operation.state=="applied" {
             // A retained coordinator result is not authority to resurrect an
@@ -200,8 +219,11 @@ fn relative_seconds(text:&str)->Option<i64>{
     None
 }
 fn resolve_time(args:&CreateReminder,text:&str,snapshot:&Snapshot,now:chrono::DateTime<chrono::Utc>)->Result<i64,String>{
+    resolve_time_for_intent(args,text,snapshot,now,false)
+}
+fn resolve_time_for_intent(args:&CreateReminder,text:&str,snapshot:&Snapshot,now:chrono::DateTime<chrono::Utc>,semantic:bool)->Result<i64,String>{
     if let Some(seconds)=args.after_seconds {
-        if args.local_date.is_some()||args.local_time.is_some()||seconds<=0||seconds>366*86400||relative_seconds(text)!=Some(seconds){return Err("reminder_time_needs_clarification".into());}
+        if args.local_date.is_some()||args.local_time.is_some()||seconds<=0||seconds>366*86400||(!semantic && relative_seconds(text)!=Some(seconds)){return Err("reminder_time_needs_clarification".into());}
         return Ok(now.timestamp_millis()+seconds*1000);
     }
     let zone=snapshot.timezone.parse::<chrono_tz::Tz>().map_err(|_|"reminder_timezone_unknown")?;
@@ -211,7 +233,7 @@ fn resolve_time(args:&CreateReminder,text:&str,snapshot:&Snapshot,now:chrono::Da
     let today=now.with_timezone(&zone).date_naive();
     let expected_day=if text.contains("后天"){Some(today+chrono::Duration::days(2))}else if text.contains("明天")||text.contains("明早"){Some(today+chrono::Duration::days(1))}
         else if text.contains("今天")||text.contains("今晚"){Some(today)}else if text.contains(&date.format("%Y-%m-%d").to_string()){Some(date)}else{None};
-    if expected_day!=Some(date) {return Err("reminder_time_needs_clarification".into());}
+    if !semantic && expected_day!=Some(date) {return Err("reminder_time_needs_clarification".into());}
     let clock=time.format("%H:%M").to_string();
     let hour=time.hour();let hour12=if hour>12{hour-12}else{hour};
     let hour_words=(0..=23).find_map(|n|{
@@ -223,7 +245,7 @@ fn resolve_time(args:&CreateReminder,text:&str,snapshot:&Snapshot,now:chrono::Da
     let exact=text.contains(&clock) || (time.minute()==if half{30}else{0}
         && ((labelled && (text.contains(&format!("{hour12}点"))||hour_words))
             || (hour>=13 && text.contains(&format!("{hour}点")))));
-    if !exact {return Err("reminder_time_needs_clarification".into());}
+    if !semantic && !exact {return Err("reminder_time_needs_clarification".into());}
     match zone.from_local_datetime(&date.and_time(time)) {
         chrono::LocalResult::Single(value) if value>now && value.timestamp_millis()<=now.timestamp_millis()+366*86_400_000=>Ok(value.timestamp_millis()),
         _=>Err("reminder_time_needs_clarification".into()),
@@ -286,6 +308,8 @@ mod tests {
 
     fn fixture()->(Arc<Brain>,std::path::PathBuf){
         let root=std::env::temp_dir().join(format!("xiaodai-dispatch-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("runtime")).unwrap();
+        std::fs::write(root.join("brain.json"),r#"{"brain_core":{"mode":"http-only"}}"#).unwrap();
         (Brain::new(root.clone(),None,Arc::new(|_|{})).unwrap(),root)
     }
     fn context(brain:&Brain,id:&str,text:&str)->TrustedActionContext{

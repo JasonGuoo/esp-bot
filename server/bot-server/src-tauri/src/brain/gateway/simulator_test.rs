@@ -21,7 +21,14 @@ async fn step(input: &mut ChildStdin, output: &mut BufReader<ChildStdout>, comma
 
 #[tokio::test]
 async fn host_bot_completes_clock_turn_and_rejects_late_reply() {
-    timeout(Duration::from_secs(60), clock_scenario())
+    timeout(Duration::from_secs(60), clock_scenario(true))
+        .await
+        .expect("simulator deadline exceeded");
+}
+
+#[tokio::test]
+async fn host_bot_requires_fresh_wake_after_reply() {
+    timeout(Duration::from_secs(60), clock_scenario(false))
         .await
         .expect("simulator deadline exceeded");
 }
@@ -47,9 +54,13 @@ impl Rig {
         Self::with_model_mode("http-only").await
     }
     async fn with_model_mode(mode: &str) -> Self {
+        Self::with_followup(mode, true).await
+    }
+    async fn with_followup(mode: &str, automatic_followup: bool) -> Self {
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let mut child = tokio::process::Command::new(repo.join("tools/sim-bot"))
             .arg("shell")
+            .env("ESPBOT_SIM_AUTOMATIC_FOLLOWUP", if automatic_followup { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -111,8 +122,8 @@ impl Rig {
         assert!(self.child.wait().await.unwrap().success());
     }
 }
-async fn clock_scenario() {
-    let mut rig = Rig::new().await;
+async fn clock_scenario(automatic_followup: bool) {
+    let mut rig = Rig::with_followup("http-only", automatic_followup).await;
     let passive = rig.event("sound").await;
     assert_eq!(passive["runtime"]["session_id"], 0);
     assert_eq!(passive["uplink"], false);
@@ -163,7 +174,27 @@ async fn clock_scenario() {
     let reply = format!("reply {answer}");
     let waiting = rig.event(&reply).await;
     assert_eq!(waiting["reading"], answer);
-    assert_eq!(waiting["followup"], true);
+    assert_eq!(waiting["followup"], automatic_followup);
+    if !automatic_followup {
+        assert_eq!(waiting["runtime"]["session_id"], 0);
+        assert_eq!(
+            send_request(&mut rig.socket, "retire", "session.close", &json!({"runtime":token})).await["ok"],
+            true
+        );
+        for event in ["sound", "onset", "end", "wake-ready", "tick 1500"] {
+            let quiet = rig.event(event).await;
+            assert_eq!(quiet["runtime"]["session_id"], 0);
+            assert_eq!(quiet["uplink"], false);
+        }
+        let woken = rig.event("wake").await;
+        assert_ne!(woken["runtime"]["session_id"], token["session_id"]);
+        let opened = send_request(&mut rig.socket, "wake-open", "session.open", &json!({
+            "activation":"wake_word","keyword":"小呆小呆","runtime":woken["runtime"],
+            "output":{"version":1,"audio":false,"cards":["text"]}
+        })).await;
+        assert_eq!(opened["ok"], true, "{opened}");
+        assert_eq!(rig.event("onset").await["uplink"], true);
+    }
     let stopped = rig.event("stop").await;
     assert_eq!(stopped["runtime"]["session_id"], 0);
     assert_eq!(
@@ -705,4 +736,42 @@ async fn stop_between_supplement_and_capture_closes_only_the_reserved_turn() {
 
 mod child_dialogues {
     include!("child_dialogues.rs");
+}
+
+#[tokio::test]
+async fn semantic_sleep_closes_only_current_activation() {
+    let mut rig=Rig::with_model_mode("codex-only").await;
+    rig.brain.fast.use_codex_connector(crate::brain::luna_tools::tests::connector(json!({"capability_id":"device.sleep","parameters":{}})));
+    for command in ["link","audio-ready","touch","tick 1200"]{rig.event(command).await;}
+    let token=rig.event("state").await["runtime"].clone();
+    let opened=send_request(&mut rig.socket,"sleep-open","session.open",&json!({"activation":"touch","runtime":token,"device_control_version":1,
+        "output":{"version":1,"audio":false,"cards":["text"]}})).await;
+    assert_eq!(opened["ok"],true,"{opened}");
+    rig.event("onset").await;rig.event("end").await;rig.event("thinking").await;
+    rig.socket.send(Message::Text(json!({"v":3,"type":"request","id":"sleep","method":"assistant.text","payload":{"runtime":token,"text":"今天辛苦了，你先歇着吧"}}).to_string())).await.unwrap();
+    let closed=timeout(Duration::from_secs(10),async {
+        let mut control_ack=false;
+        loop{let frame=rig.socket.next().await.unwrap().unwrap();if let Message::Text(text)=frame {
+            let v:Value=serde_json::from_str(&text).unwrap();
+            if v["id"]=="sleep" && v["type"]=="response" {
+                // brain_secure.c treats an ordinary successful commit response
+                // as REPLY_DONE, which retires the token before sleep arrives.
+                // This pending acknowledgement must preserve that exact token.
+                assert_eq!(v["payload"]["presentation_pending"],true,"control ack must not complete the turn: {v}");
+                assert_eq!(v["runtime"],token);control_ack=true;
+            }
+            if v["event"]=="session.expired"{assert!(control_ack);break v;}
+        }}
+    }).await.unwrap();
+    assert_eq!(closed["code"],"sleep");assert_eq!(closed["runtime"],token);
+    let asleep=rig.event("server-sleep").await;
+    assert_eq!(asleep["behavior"],"sleeping");assert_eq!(asleep["uplink"],false);assert_eq!(asleep["followup"],false);
+    let denied=send_request(&mut rig.socket,"post-sleep","assistant.text",&json!({"runtime":token,"text":"旧一轮迟到的话"})).await;
+    assert_eq!(denied["error"]["code"],"explicit_session_required");
+    rig.event("tick 2600").await;
+    let fresh=rig.event("wake").await;
+    assert_ne!(fresh["runtime"],token);assert_ne!(fresh["behavior"],"sleeping");
+    let late=rig.event("stale-server-sleep").await;
+    assert_eq!(late["runtime"],fresh["runtime"]);assert_ne!(late["behavior"],"sleeping");
+    rig.finish().await;
 }

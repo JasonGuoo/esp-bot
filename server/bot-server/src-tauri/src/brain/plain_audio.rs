@@ -4,7 +4,7 @@
 use std::{net::{IpAddr, SocketAddr}, time::Duration};
 use ring::{hmac, rand::{SecureRandom, SystemRandom}};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener,
-    sync::mpsc, task::JoinHandle, time::timeout};
+    sync::{mpsc, watch}, task::JoinHandle, time::timeout};
 use zeroize::Zeroizing;
 
 const MAX_FRAME: usize = 2048;
@@ -19,7 +19,16 @@ pub struct PlainAudio {
     pub key_hex: Zeroizing<String>,
     pub incoming: mpsc::Receiver<Input>,
     pub outgoing: mpsc::Sender<Output>,
+    written_finish: watch::Receiver<Option<u32>>,
     task: JoinHandle<()>,
+}
+
+impl PlainAudio {
+    /// Socket completion is distinct from queue admission and hardware playback.
+    /// Some peers close PCM after E, before their WSS hardware receipt arrives.
+    pub fn finish_written(&self, stream:u32)->bool {
+        *self.written_finish.borrow()==Some(stream)
+    }
 }
 
 impl Drop for PlainAudio { fn drop(&mut self) { self.task.abort(); } }
@@ -61,12 +70,13 @@ pub async fn start(local:IpAddr, peer:IpAddr)->Result<PlainAudio,String> {
     let key=hmac::Key::new(hmac::HMAC_SHA256,secret.as_ref());
     let key_hex=Zeroizing::new(secret.iter().map(|b|format!("{b:02x}")).collect::<String>());
     let (input_tx,incoming)=mpsc::channel::<Input>(128);
-    let (outgoing,mut output_rx)=mpsc::channel::<Output>(32);
+    let (outgoing,output_rx)=mpsc::channel::<Output>(32);
+    let (finish_tx,written_finish)=watch::channel(None);
     let task=tokio::spawn(async move {
         let accepted=timeout(Duration::from_secs(10),listener.accept()).await;
         let Ok(Ok((stream,address)))=accepted else {let _=input_tx.send(Input::Closed).await;return};
         if address.ip()!=peer {let _=input_tx.send(Input::Closed).await;return;}
-        let (mut read,mut write)=stream.into_split();
+        let (mut read,write)=stream.into_split();
         let read_key=key.clone();
         let reader=async move {
             loop {
@@ -82,28 +92,36 @@ pub async fn start(local:IpAddr, peer:IpAddr)->Result<PlainAudio,String> {
             }
             let _=input_tx.send(Input::Closed).await;
         };
-        let writer=async move {
-            while let Some(output)=output_rx.recv().await {
-                let (kind,payload)=match output {
-                    Output::Frame(data)=>(b'O',data),
-                    Output::Finish{stream,frames}=>{
-                        let mut data=Vec::with_capacity(8);
-                        data.extend_from_slice(&stream.to_le_bytes());
-                        data.extend_from_slice(&frames.to_le_bytes());
-                        (b'E',data)
-                    }
-                };
-                let bytes=frame(&key,kind,&payload);
-                if timeout(Duration::from_secs(2),write.write_all(&bytes)).await.ok().and_then(Result::ok).is_none(){break;}
-                // E terminates one stream, not this activation transport.
-                // The owner drops PlainAudio after the final segment or cancellation.
-            }
-        };
+        let writer=write_output(write,output_rx,key,finish_tx);
         // Both halves live inside this one task. Dropping the WSS session
         // aborts this task and closes both halves immediately.
         tokio::select! {_=reader=>{},_=writer=>{}}
     });
-    Ok(PlainAudio {host:address.ip().to_string(),port:address.port(),key_hex,incoming,outgoing,task})
+    Ok(PlainAudio {host:address.ip().to_string(),port:address.port(),key_hex,incoming,outgoing,written_finish,task})
+}
+
+// Shared by the TCP task and bounded-I/O regressions; a queued end marker is
+// only published as written after write_all has successfully completed.
+async fn write_output<W: tokio::io::AsyncWrite + Unpin>(mut write:W,mut output_rx:mpsc::Receiver<Output>,
+    key:hmac::Key,finish_tx:watch::Sender<Option<u32>>) {
+    while let Some(output)=output_rx.recv().await {
+        let finish=match &output {Output::Finish{stream,..}=>Some(*stream),_=>None};
+        let (kind,payload)=match output {
+            Output::Frame(data)=>(b'O',data),
+            Output::Finish{stream,frames}=>{
+                let mut data=Vec::with_capacity(8);
+                data.extend_from_slice(&stream.to_le_bytes());
+                data.extend_from_slice(&frames.to_le_bytes());
+                (b'E',data)
+            }
+        };
+        let bytes=frame(&key,kind,&payload);
+        if timeout(Duration::from_secs(2),write.write_all(&bytes)).await.ok().and_then(Result::ok).is_none(){break;}
+        if let Some(stream)=finish {finish_tx.send_replace(Some(stream));}
+        // E terminates one stream, not this activation transport.
+        // The owner drops PlainAudio after the final segment or cancellation.
+    }
+
 }
 
 #[cfg(test)]
@@ -122,6 +140,21 @@ mod tests {
         drop(rx);
         assert_eq!(try_output(&tx,vec![3],None).unwrap_err(),"plain_audio_disconnected");
     }
+    #[tokio::test]
+    async fn queued_final_pair_does_not_claim_end_written_when_socket_fails() {
+        let (writer,mut peer)=tokio::io::duplex(8);
+        let (tx,rx)=mpsc::channel(2);
+        let (finish_tx,finish_rx)=watch::channel(None);
+        let task=tokio::spawn(write_output(writer,rx,hmac::Key::new(hmac::HMAC_SHA256,b"test"),finish_tx));
+        assert!(try_output(&tx,vec![1;640],Some((7,1))).unwrap());
+        let mut first=[0;1];peer.read_exact(&mut first).await.unwrap();
+        assert_eq!(*finish_rx.borrow(),None,"queue admission cannot claim wire completion");
+        drop(peer);
+        timeout(Duration::from_millis(800),tx.closed()).await.expect("writer loss must wake the owner even after final enqueue");
+        task.await.unwrap();
+        assert_eq!(*finish_rx.borrow(),None,"failed final frame must not mark E as written");
+    }
+
     #[test]
     fn plain_audio_authenticates_frame_and_direction() {
         let key=hmac::Key::new(hmac::HMAC_SHA256,b"temporary test key");
@@ -148,6 +181,12 @@ mod tests {
         let split=reply.len()-MAC_LEN;
         assert_eq!(&reply[..split],b"Osynthetic-reply");
         assert!(hmac::verify(&key,&reply[..split],&reply[split..]).is_ok());
+        transport.outgoing.send(Output::Finish{stream:7,frames:1}).await.unwrap();
+        client.read_exact(&mut len).await.unwrap();
+        let mut end=vec![0;u32::from_be_bytes(len) as usize];client.read_exact(&mut end).await.unwrap();
+        assert_eq!(end[0],b'E');
+        assert!(transport.finish_written(7));
+        assert!(!transport.finish_written(8),"old segment completion cannot authorize a new stream");
         let mut invalid=frame(&key,b'I',b"synthetic-pcm");invalid[6]^=1;
         client.write_all(&invalid).await.unwrap();
         assert!(matches!(timeout(Duration::from_secs(2),transport.incoming.recv()).await.unwrap(),Some(Input::Closed)));

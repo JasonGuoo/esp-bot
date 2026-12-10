@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 const CLOSING: &[&str] = &["拜拜", "再见", "明天见", "下次见", "不聊了", "我走了", "我先走了", "我要走了",
-    "下次再聊", "回头聊", "先这样", "就这样吧", "好了谢谢", "好的谢谢", "谢谢小呆",
+    "下次再聊", "回头聊", "聊完了", "先这样", "就这样吧", "好了谢谢", "好的谢谢", "谢谢小呆",
     "没事了", "晚安", "睡觉了", "我睡觉了", "我去睡觉了", "我要睡觉了", "我先睡了"];
 const SIGNOFF_EXTRAS: &[&str] = &["小呆", "谢谢你", "谢谢", "好啦", "好吧", "好的", "好了", "好",
     "我们", "咱们", "我", "今天", "那", "就", "先", "嗯", "啦", "了", "吧", "啊", "哦", "呀", "喽"];
@@ -92,6 +92,19 @@ mod tests {
         assert!(note("讲个晚安故事").unwrap().contains("下一段"));
         for text in ["那我先走了，小呆拜拜", "那我们今天先这样吧", "我不聊了", "小呆，晚安啦", "晚安，拜拜", "谢谢小呆"] {
             assert!(closing(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn finished_chat_is_a_signoff_but_questions_and_negation_are_not() {
+        // Physical 2026-12-05 failure: ASR and reply both said goodbye, but
+        // "聊完了" was left unparsed and the device resumed listening.
+        for text in ["今天聊完了，拜拜。", "我们聊完了", "聊完了，谢谢小呆"] {
+            assert!(closing(text), "{text}");
+            assert!(note(text).unwrap().contains("不要提问"));
+        }
+        for text in ["还没聊完", "今天聊完了吗？", "聊完了是什么意思", "聊完了再讲故事", "我们聊完了再见面"] {
+            assert!(!closing(text), "{text}");
         }
     }
 
