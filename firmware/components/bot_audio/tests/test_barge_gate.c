@@ -74,6 +74,15 @@ static void reference_onset(void)
 }
 int main(void)
 {
+    bot_speech_probe_t p={.id=7,.playback=42,.generation=3,.onset=1000,.sent=910000};
+    assert(!bot_probe_approved(p,0,42,3,1000,930000,true));
+    assert(!bot_probe_approved(p,6,42,3,1000,930000,true));
+    assert(!bot_probe_approved(p,7,43,3,1000,930000,true));
+    assert(!bot_probe_approved(p,7,42,4,1000,930000,true));
+    assert(!bot_probe_approved(p,7,42,3,2000,930000,true));
+    assert(!bot_probe_approved(p,7,42,3,1000,930000,false));
+    assert(!bot_probe_approved(p,7,42,3,1000,1710000,true));
+    assert(bot_probe_approved(p,7,42,3,1000,1709999,true));
     reference_onset();
     incomplete_retry();
     bot_interrupt_prefix_t prefix={0};
@@ -86,6 +95,19 @@ int main(void)
     assert(bot_interrupt_prefix_step(&prefix,2,true,true)); /* segment/lease changed */
     assert(bot_interrupt_prefix_step(&prefix,2,true,false));
     assert(!bot_interrupt_prefix_step(&prefix,2,true,true));
+    bot_probe_window_t window={0};
+    /* S31: 28 valid frames just before the short segment finished. Do not
+     * require a 29th frame or strong energy on the last syllable. */
+    assert(!bot_probe_ready(&window,true,1000,865000,27*512,true,false));
+    assert(bot_probe_ready(&window,true,1000,897000,28*512,true,false));
+    assert(!bot_probe_ready(&window,true,2000000,2512000,8192,true,true));
+    assert(bot_probe_ready(&window,true,2000000,2544000,8192,false,false));
+    assert(!bot_probe_ready(&window,true,3000000,3544000,8192,false,false));
+    assert(!bot_probe_ready(&window,true,3000000,3750000,7999,false,true));
+    assert(!bot_probe_ready(&window,false,3000000,3800000,14336,true,true));
+    assert(!bot_probe_ready(&window,true,3000000,3900000,8192,false,false));
+    assert(!bot_probe_ready(&window,true,3000000,4200001,14336,true,true));
+    assert(!bot_probe_ready(&window,true,3000000,4200000,19201,true,true));
     bot_barge_gate_t gate={0};
     int16_t speech[512],echo[512],low[512];
     for(unsigned i=0;i<512;i++){speech[i]=i%2?165:-165;echo[i]=i%2?90:-90;low[i]=130;}

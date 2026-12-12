@@ -1011,7 +1011,8 @@ static void handle_event(bot_runtime_t *runtime, const bot_event_t *event, uint3
         apply_local_command(runtime, event->data.local_command.command, now_ms);
         break;
     case BOT_EVENT_BARGE_IN:
-        if (!runtime->config.allow_barge_in || !is_active(runtime) || state->settings_open ||
+        if (event->source!=BOT_SOURCE_AUDIO || !event->data.playback.speech_confirmed ||
+            !runtime->config.allow_barge_in || !is_active(runtime) || state->settings_open ||
             state->critical_fault || state->local_response_active ||
             state->conversation != BOT_CONVERSATION_SPEAKING || !state->playback_id ||
             state->playback_id != event->data.playback.id || !state->interrupt_capture.session_id ||
@@ -1038,14 +1039,9 @@ static void handle_event(bot_runtime_t *runtime, const bot_event_t *event, uint3
         if (state->utterance_active) break;
         if (state->conversation == BOT_CONVERSATION_THINKING ||
             state->conversation == BOT_CONVERSATION_SPEAKING) {
-            if (!runtime->config.allow_barge_in || !event->data.utterance.echo_safe) {
-                state->rejected_events++;
-                break;
-            }
-            begin_turn(runtime, now_ms);
-            /* This START belongs to the old capture lease. The audio adapter
-             * clears its AFE/VAD history on the new token and emits a new START
-             * if speech continues; never re-label an old operation as new. */
+            /* Even echo-safe VAD lacks a recognized sentence. Only the
+             * confirmed BARGE_IN path may adopt an acoustic interruption. */
+            state->rejected_events++;
             break;
         } else if (state->conversation == BOT_CONVERSATION_WAITING) {
             if (!state->followup_armed) {

@@ -31,7 +31,8 @@ bot_audio_session_plan_t bot_audio_session_options_from_state(const bot_audio_se
          * local commands enabled without an irrelevant 800 ms overflow limit. */
         .retain_start = listening && state->audio_session_requested && mac_session_possible,
         .require_onset_energy = state->followup_armed ||
-            (state->activation == BOT_ACTIVATION_WAKE_WORD && !state->supplement_turn),
+            (!state->supplement_turn && (state->activation == BOT_ACTIVATION_WAKE_WORD ||
+                                         state->activation == BOT_ACTIVATION_TOUCH)),
         .local_commands = listening && state->audio_session_requested,
         .allow_wait_supplement = state->live_turns && waiting_for_reply,
         .stop_only = state->audio_session_requested && !state->playback_id && waiting_for_reply,

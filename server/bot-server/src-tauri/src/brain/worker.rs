@@ -84,7 +84,7 @@ impl ModelWorker {
 
     fn lane(&self, op: &str) -> &Mutex<Option<Process>> {
         &self.lanes[match op {
-            "transcribe" => 0, "speaker_embed" | "diarize" | "voice_health" => 1, "face_embed" => 5,
+            "transcribe" | "preload_asr" => 0, "speaker_embed" | "diarize" | "voice_health" => 1, "face_embed" => 5,
             "tts" | "tts_health" => 2, "tts_first" => 6, "display_image" | "prepare_image" | "render_chart" => 3, _ => 4,
         }]
     }
@@ -165,6 +165,11 @@ impl ModelWorker {
         self.exchange(op,payload,generation,false).await
     }
 
+    pub(super) async fn preload_asr_if_idle(&self, generation:u64) -> Result<bool,String> {
+        if self.config.asr_backend != "rma_qwen" || !self.configured() { return Ok(false); }
+        self.exchange("preload_asr",json!({}),generation,true).await.map(|v| v["loaded"]==true)
+    }
+
     pub(super) async fn transcribe_if_idle(&self, wav:String) -> Result<Value,String> {
         self.exchange("transcribe",json!({"wav_base64":wav,"language":"zh"}),self.generation(),true).await
     }
@@ -184,6 +189,16 @@ impl ModelWorker {
             _ = cancelled.changed() => return Err("cancelled".into()),
         }};
         if self.generation() != generation { return Err("cancelled".into()); }
+        // Both TTS lanes run the same JSONL worker. On the first real
+        // sentence only, adopt an idle process with its weights already in
+        // memory. Never wait for background audio or take its live exchange.
+        if op=="tts_first" && slot.is_none() {
+            if let Ok(mut idle)=self.lane("tts").try_lock() {
+                if idle.as_mut().is_some_and(|p| matches!(p.child.try_wait(),Ok(None))) {
+                    *slot=idle.take();
+                }
+            }
+        }
         if slot.is_none() { *slot = Some(self.spawn(op)?); }
         let request_id = uuid::Uuid::new_v4().to_string();
         let worker_op=match op {"voice_health"|"tts_health"=>"health","tts_first"=>"tts",_=>op};
@@ -292,6 +307,36 @@ async fn kill_process(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cold_turn_reuses_idle_models_without_waiting() {
+        let root=std::env::temp_dir().join(format!("xiaodai-warm-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let script=root.join("worker.py");
+        std::fs::write(&script,r#"
+import json,sys,os
+previous=None
+for line in sys.stdin:
+ r=json.loads(line)
+ print(json.dumps({'id':r['id'],'ok':True,'result':{'previous':previous,'pid':os.getpid(),'loaded':True}}),flush=True)
+ previous=r['op']
+"#).unwrap();
+        let worker=ModelWorker::new(ModelWorkerConfig{script:Some(script),model_dir:Some(root.clone()),
+            asr_backend:"rma_qwen".into(),tts_backend:"say".into(),..Default::default()},root);
+        let generation=worker.generation();
+        let occupied=worker.lane("transcribe").lock().await;
+        assert_eq!(worker.preload_asr_if_idle(generation).await.unwrap_err(),"local_worker_lane_busy");
+        drop(occupied);
+        assert!(worker.preload_asr_if_idle(generation).await.unwrap());
+        assert_eq!(worker.call("transcribe",json!({})).await.unwrap()["previous"],"preload_asr");
+        let cached=worker.tts_if_idle("cache",generation).await.unwrap();
+        let first=worker.call("tts_first",json!({})).await.unwrap();
+        assert_eq!(cached["pid"],first["pid"]);
+        assert_eq!(first["previous"],"tts");
+        assert_ne!(worker.call("tts",json!({})).await.unwrap()["pid"],first["pid"]);
+        worker.stop().await;
+        assert_eq!(worker.preload_asr_if_idle(generation).await.unwrap_err(),"cancelled");
+    }
 
     #[tokio::test]
     async fn a_busy_speaker_lane_leaves_foreground_asr_available() {

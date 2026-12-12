@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "persona-2026-12-10.1",
+  "version": "persona-2026-12-12.1",
   "blocks": [
     { "id": "identity", "file": "identity.md", "title": "身份" },
     { "id": "style",    "file": "style.md",    "title": "说话方式" },

@@ -61,6 +61,14 @@ fn frame(key:&hmac::Key, kind:u8, payload:&[u8])->Vec<u8> {
     wire
 }
 
+/// Both WSS control and PCM make small writes on a deadline. Preserve the
+/// connection if the platform cannot change this optional TCP optimization.
+pub(super) fn tune_voice_socket(stream: &tokio::net::TcpStream) {
+    if let Err(error) = stream.set_nodelay(true) {
+        eprintln!("voice TCP_NODELAY unavailable: {error}");
+    }
+}
+
 pub async fn start(local:IpAddr, peer:IpAddr)->Result<PlainAudio,String> {
     if !local.is_ipv4() || !peer.is_ipv4() {return Err("plain_audio_requires_ipv4".into());}
     let listener=TcpListener::bind(SocketAddr::new(local,0)).await.map_err(|_|"plain_audio_bind_failed")?;
@@ -76,6 +84,7 @@ pub async fn start(local:IpAddr, peer:IpAddr)->Result<PlainAudio,String> {
         let accepted=timeout(Duration::from_secs(10),listener.accept()).await;
         let Ok(Ok((stream,address)))=accepted else {let _=input_tx.send(Input::Closed).await;return};
         if address.ip()!=peer {let _=input_tx.send(Input::Closed).await;return;}
+        tune_voice_socket(&stream);
         let (mut read,write)=stream.into_split();
         let read_key=key.clone();
         let reader=async move {
@@ -127,6 +136,20 @@ async fn write_output<W: tokio::io::AsyncWrite + Unpin>(mut write:W,mut output_r
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn voice_socket_sends_small_writes_without_nagle() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut peer = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.set_nodelay(false).unwrap();
+        tune_voice_socket(&socket);
+        assert!(socket.nodelay().unwrap());
+        socket.write_all(b"A").await.unwrap();
+        socket.write_all(b"B").await.unwrap();
+        let mut buf = [0; 2];
+        timeout(Duration::from_secs(1), peer.read_exact(&mut buf)).await.unwrap().unwrap();
+        assert_eq!(&buf, b"AB");
+    }
     #[tokio::test]
     async fn full_output_queue_keeps_the_final_frame_and_end_together() {
         let (tx,mut rx)=mpsc::channel(2);

@@ -163,17 +163,17 @@ ESP-SR 2.6.1 的 CMake 在 `CONFIG_PARTITION_TABLE_CUSTOM` 开启且找到 `mode
 
 `playback_cancel(id)` 或 `playback_cancel(0)` 不经过播放队列，不会因队列已满而丢失取消。它锁存取消并直接关闭功放，worker 随后静音、清理 TX DMA、丢弃队列并报告 CANCELLED。没有关闭 ADC。若 codec 写入/静音/排空失败，会报告 FAILED；排空失败后锁住新播放，必须成功停止并重启 owner 后恢复，避免下一次解除静音播放残留数据。
 
-开始后 2 秒没有新的排队数据会结束为超时失败；已开始播放但暂时缺帧时补零，并增加 underrun 计数。上层应在 begin 前准备好首块，避免把 begin 当成长时间资源预订。
+远端会话从 begin 等待首帧的期限为 3 秒，覆盖就绪回执与首帧传输；本地声音和已开播的远端语音保持 2 秒断流期限。每次队列等待仍为 20 ms，取消优先，超时失败；已开始播放但暂时缺帧时补零，并增加 underrun 计数。上层应在 begin 前准备好首块，避免把 begin 当成长时间资源预订。
 
 GPIO 关闭是当前固件的及时静音路径，不能据此声称已经测得固定声学停止时延。官方 codec I/O 本身有底层超时；`stop(timeout_ms)` 的 0..10000 ms 参数只限制等待 worker 退出的时间，不涵盖后续 codec 清理的全部硬件耗时。若返回 TIMEOUT，实例、缓冲和模型仍然有效，稍后重试 stop；不能强制 free。
 
 ## 6. AEC、打断与时间的真实含义
 
-当前只有第一 ADC lane 的读取与官方 AFE 接线，没有实测的同步扬声器参考、延迟校准或回声抑制效果。AEC、SE、NS 仍关闭；识别分支使用官方 WebRTC AGC（compression 12 dB、target −9 dBFS），没有声学回声参考。该配置的 native feed=160、fetch=512，单 owner 按已接受的采样量积累、非阻塞获取完整输出，重置时一并清理计数，连续 4 秒无输出才判故障。原始第一 ADC 通道的上行不经过这条 AGC；`aec_available=false`、`automatic_barge_in=false`、PCM `enhanced=false`、`echo_cancelled=false`。不能把输出 PCM 简单复制到一个“参考通道”就宣称 AEC 可用。
+默认半双工配置用第一 ADC lane 作为识别输入。AEC、SE、NS 仍关闭；识别分支使用官方 WebRTC AGC（compression 12 dB、target −9 dBFS），没有声学回声参考。该配置的 native feed=160、fetch=512，单 owner 按已接受的采样量积累、非阻塞获取完整输出，重置时一并清理计数，连续 4 秒无输出才判故障。原始第一 ADC 通道的上行不经过这条 AGC；`aec_available=false`、`automatic_barge_in=false`、PCM `enhanced=false`、`echo_cancelled=false`。不能把输出 PCM 简单复制到一个“参考通道”就宣称 AEC 可用。
 
 从 BEGIN 排队阶段开始，播放中及默认 800 ms 尾音窗口会抑制唤醒、VAD、环境声音反应与 `on_pcm`，即使上层已经授权传输。尾音结束后继续丢弃 RX DMA 容量加一个采集块，并由同一采集 owner 清理 AFE/VAD/MultiNet，才重新放行，避免把缓冲中的自播当成新语音。本地触摸/停止按钮始终可取消播放。夜间显示状态无需关闭麦克风，但真正进入深睡眠当然不能继续运行软件识别器，上层不能把 UI 睡眠直接等同于芯片深睡眠。
 
-Wake 事件的 `echo_safe=true` 只表示当时自播屏蔽窗口及其缓冲清理已结束；不保证环境里没有外部扬声器、电视或其他回声。VAD 事件始终 `echo_safe=false`，不得用于自动打断。WakeNet 事件没有可用分数，因此 `confidence_available=false`；MultiNet 事件携带清理模型状态前保存的最高候选 `prob`，并设 `confidence_available=true`。它只是未校准的模型分数，便于调门槛，**不能显示为实测准确率或“正确概率”**。
+Wake 事件的 `echo_safe=true` 只表示当时自播屏蔽窗口及其缓冲清理已结束；不保证环境里没有外部扬声器、电视或其他回声。即使实验配置下 VAD 标记了 `echo_safe=true`，也不得凭此打断。WakeNet 事件没有可用分数，因此 `confidence_available=false`；MultiNet 事件携带清理模型状态前保存的最高候选 `prob`，并设 `confidence_available=true`。它只是未校准的模型分数，便于调门槛，**不能显示为实测准确率或“正确概率”**。
 
 所有时间来自 `esp_timer_get_time()`：`read_started_us` 是进入 codec read 的时刻，`observed_us` 是读取或事件被观察到的时刻。它们不是 I2S 硬件采样时间，也不是与 Mac 同步的墙上时钟。`hardware_capture_timestamps=false`。序号在一次 start 生命周期内递增，丢弃帧也消耗序号；下游应接受间隔。
 
@@ -231,4 +231,4 @@ Wake 事件的 `echo_safe=true` 只表示当时自播屏蔽窗口及其缓冲清
 
 11 月 13 日源码阶段只完成接口语法与主机运行时检查。11 月 15 日已经在真实 S31 工具链构建并烧录，完成完整唤醒、九类固定命令的多次声学尝试，以及 Mac ASR/GLM/TTS 与硬件播放回执检查；详情和未通过/未测边界见 [当前验收记录](../../../docs/review-acceptance-2026-11-15.md)。这不等于统计召回率、误唤醒率、真实扬声器自播声压或追问首字时延已完成测量。
 
-AEC 和自动打断需要另行测量回声参考通道及同步关系后再实现；这份代码没有将其标记为已完成。当前 30% 默认电气音量不代表儿童耳边的安全声压，必须结合实际扬声器、外壳与距离确定使用音量。这些声学指标仍未测量，不能用 codec 写入成功替代。
+实验配置使用硬件回声参考和 AFE FD。只有播报中、起音完整且参考有效时才允许请求 Mac 检查。Mac 检测到持续人声并识别出有效语句，设备在同一段内复核确认后才能打断。超时、断线和无结果都不能触发打断。见[协议](INTEGRATION.md)及[验收记录](../../../docs/review-responsive-voice-2026-12-12.md)。当前 30% 默认电气音量不代表儿童耳边的安全声压，必须结合实际扬声器、外壳与距离确定使用音量。这些声学指标仍未测量，不能用 codec 写入成功替代。

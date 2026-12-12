@@ -5,6 +5,41 @@
 #include <stdint.h>
 
 typedef struct { uint32_t voiced, gap; } bot_barge_gate_t;
+/* Candidate evidence only. A short command may already be quiet by the
+ * time the AFE reports its end. Never carry evidence across onsets. */
+typedef struct { int64_t onset; bool strong; } bot_probe_window_t;
+static inline bool bot_probe_ready(bot_probe_window_t *w, bool available,
+                                   int64_t onset, int64_t now, size_t samples,
+                                   bool speaking, bool strong)
+{
+    if (!available || onset<=0 || now<onset || now-onset>1200000 ||
+        samples>19200) {
+        *w=(bot_probe_window_t){0};
+        return false;
+    }
+    if (w->onset!=onset) *w=(bot_probe_window_t){.onset=onset};
+    w->strong |= strong;
+    /* 28 native S31 frames = 896 ms including the native onset cache.
+     * The ring holds a single VAD span. Weak FD speech may request a Mac
+     * check, but cannot itself authorize adoption. Shorter spans must also
+     * have passed the residual energy check before their trailing silence. */
+    return samples>=14336 || (!speaking && w->strong && samples>=8000);
+}
+/* Capture worker owns the probe. Approval is scoped to the same speech
+ * onset: a delayed verdict must never promote a newer noise burst. */
+typedef struct {
+    uint32_t id, playback, generation;
+    int64_t onset, sent;
+} bot_speech_probe_t;
+
+static inline bool bot_probe_approved(bot_speech_probe_t p, uint32_t approved,
+                                      uint32_t playback, uint32_t generation,
+                                      int64_t onset, int64_t now, bool available)
+{
+    return available && p.id && approved==p.id && p.playback==playback &&
+           p.generation==generation && p.onset==onset && onset>0 &&
+           now>=p.sent && now-p.sent<800000;
+}
 typedef struct { uint32_t generation; bool speech, lost; } bot_interrupt_prefix_t;
 
 /* A speech span already in progress when a lease appears, or while capture

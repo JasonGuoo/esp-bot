@@ -2,7 +2,7 @@
 
 这是每次新增功能、修复缺陷完成后的**本机自动回归门禁**。先跑改动对应的定向测试，再跑本入口。它复用正式实现、已有 C/Rust 测试和 TLA+ runner，并补充 Python 媒体/工作进程与 TypeScript 控制台用例；不运行 GitHub CI。
 
-[完整场景清单](SCENARIOS.md)按用户情境列出操作、预期、责任端、精确测试名和孪生。当前 125 个场景：93 个可离线自动执行，30 个实物/真实模型验收或尚未完成的能力，2 个明确暂缓项。清单完整列出本轮已知产品范围，**不表示所有功能已实现或所有风险已覆盖**。#38 仍暂缓；#31 和 #36 的剩余流程以 GAP-01～04 明列。
+[完整场景清单](SCENARIOS.md)按用户情境列出操作、预期、责任端、精确测试名和孪生。当前 139 个场景：107 个可离线自动执行，30 个实物/真实模型验收或尚未完成的能力，2 个明确暂缓项。清单完整列出本轮已知产品范围，**不表示所有功能已实现或所有风险已覆盖**。#38 仍暂缓；#31 和 #36 的剩余流程以 GAP-01～04 明列。
 
 ## 每次功能和修复完成后运行
 
@@ -15,13 +15,13 @@
 | 组 | 实际执行 | 边界 |
 | --- | --- | --- |
 | suite | 测试运行器自身的失败、超时、子进程回收、缺环境、空用例和证据映射回归 | 不允许命令 exit 0 但没有用例就通过 |
-| firmware | 全部 27 个固件 C 测试程序（含 `bot_runtime/test_board_config`：生产板配置对照 `tests/contract/board_config.golden.json`，及音频 session 选项状态表），Mac Clang + ASan/UBSan；runtime 复用现有 runner | 真实 IDF/ESP-SR 头文件与正式实现；总线/解码器为测试替身，无声学推理 |
+| firmware | 全部 28 个固件 C 测试程序（含 `bot_runtime/test_board_config`：生产板配置对照 `tests/contract/board_config.golden.json`，及音频 session 选项状态表），Mac Clang + ASan/UBSan；runtime 复用现有 runner | 真实 IDF/ESP-SR 头文件与正式实现；总线/解码器为测试替身，无声学推理 |
 | config-lock | `tests/regression/config_lock.py`：Kconfig 默认值、`firmware/sdkconfig.defaults` 与 `tests/contract/budgets.json` 逐项比对；存在 `firmware/build/config/sdkconfig.h` 时再交叉核对 | 只读被跟踪文件和已生成的头文件，不读 `firmware/sdkconfig`；默认值变更必须同步修改 budgets.json |
 | server | `cargo test --offline --locked --lib` 全部 bot-server 单测和回环集成 | 临时 SQLite、真实 TLS/TCP、故障注入、模型替身；不调用真实云模型 |
 | core | vendored xiaodai-core 的全部 Rust 单测、HTTP/RPC 替身集成 | 构建产物统一放 bot-server target，不污染 vendored 源码 |
 | python | 系统 TTS 实际合成、重采样、实际 Pillow 渲染/数值验证、媒体准入、实际 worker JSONL 子进程，以及临时 SQLite / venv 的数据目录迁移 | 使用已安装的本机 model Python；不安装/下载模型，不开麦克风 |
 | console | Node 原生 test + 当前 TypeScript 编译器加载正式 presenter | 显示回执、未知时长、模型就绪和名字错误；不是 GUI 交互验收 |
-| tla | 所有已登记的 TLC 模型及各自 `checks.sh` 实现回归 | 当前 23 个；模型有有限边界，不替代上面实际代码，更不替代实物 |
+| tla | 所有已登记的 TLC 模型及各自 `checks.sh` 实现回归 | 当前 27 个；模型有有限边界，不替代上面实际代码，更不替代实物 |
 | console-build | 本地 `tsc --noEmit && vite build` | 构建证据独立于功能证据 |
 | idf-build | `./firmware/idf.sh build`，真实项目 ESP-IDF / ESP32-S31 配置 | 只构建，不烧录，不改变 NVS/模型分区 |
 
@@ -41,7 +41,9 @@ TLA 的 `checks.sh` 会复跑它链接的少量 C/Rust 用例，保留原有独�
 
 退出码：`0` = 所有**本机自动组和自动场景**通过；`1` = 失败、证据名称丢失或零用例；`2` = 缺环境、必需测试 skip、只跑子集等未完整运行。报告中 `acceptance/deferred` 始终独立为 `not_run`，不会因退出码 0 变成通过。
 
-现有 Rust 的十二个儿童对话与学科真实模型用例、一个语音来源真实模型用例、一个 Luna 原生工具真实模型用例、两个真实供应商检查、`context_read_cost` 基准和 core 文档示例明确排除，报告逐个列名；新增 ignored 用例不在排除名单会阻止门禁通过。Graphiti 的 opt-in 真后端检查不被默认 discovery 自动触发。Python 必需测试被 skip 也会阻止门禁通过。
+现有 Rust 的一次静默连续对话、十二个儿童对话与学科真实模型用例、一个语音来源真实模型用例、一个 Luna 原生工具真实模型用例、一个本地 RMA 中文插话验收、两个真实供应商检查、`context_read_cost` 基准和 core 文档示例明确排除，报告逐个列名；新增 ignored 用例不在排除名单会阻止门禁通过。Graphiti 的 opt-in 真后端检查不被默认 discovery 自动触发。Python 必需测试被 skip 也会阻止门禁通过。
+
+BOT-113 的模拟按键、真实人声检测器、确认过期及 WSS 回环属于必跑项。另在获准运行本地模型的 Mac 上，将 `ESPBOT_TEST_SPEECH_MODELS` 设为仅含本机模型配置的 JSON 对象，再执行 `cargo test --locked --manifest-path server/bot-server/src-tauri/Cargo.toml --lib -- --ignored --nocapture installed_chinese_interruption`。需要 Tingting 中文音色和已安装的 RMA Qwen ASR。不会通过扬声器播放。
 
 迭代时可 `--only server,python,console`，但子集报告不能作为完整门禁证据。查看/更新人类可读场景表：
 
@@ -69,6 +71,12 @@ ACC-01～13 和 GAP-01～04 的操作与预期见[场景表](SCENARIOS.md)。每
 优先一条完整家庭使用路径：被动旁观 → 完整唤醒 → 停顿续说 → 慢回答短应 → 故事补话 → 停止 → 再唤醒 → 提交后台任务并自由聊天 → 迟到身份更正 → 查询/取消提醒 → 下一轮交付任务结果 → 道别。区分“听见了哪些句子”“哪些效果已持久发生”“什么时候必须保持安静”。固定示例、真实模型、真实硬件三个层次各自留证据。
 
 更好听的 TTS 选择纳入 ACC-04：相同中文/中英混读/数字/故事素材，记录冷启动、热启动首音和 RTF，在 Mac 与 S31 分别试听后选默认音色。当前格式测试不会把 Tingting 或 Kokoro 自动判为听感合格。
+
+## BOT-136 同次唤醒内的连续对话
+
+自动回归走隔离的回环 WSS，关闭家庭归档和云端家庭来源，检查唯一船名、改口、小呆自己的回答以及重开后的隔离。另测播报回执过滤、预热并发和失败。用 `./tools/check-tla-twins.sh macos/LiveDialogue` 可单独执行。
+
+`tools/sim-bot conversation` 单独调用已登录的真实 Luna，对隔离的 Bot Server 发送 16 轮虚构文字，输出每轮回答及计时。全程不启用设备声音。先看第四轮是否记得小呆自己编出的差事，再看客人、店名和改卖的东西。第八轮应该收住。重开后不能编造旧店名。最后把同一句身份问题放在换角色前后，检查两人的角色是否同时换对。模型用词不设标准答案，需逐轮复核。数据见[本次对话记录](../../docs/review-live-conversation-2026-12-12.md)。
 
 ## 儿童多轮对话
 

@@ -413,55 +413,63 @@ impl Rig {
         expected: &str,
         live: bool,
     ) -> Value {
+        self.complete_answer(id, token, Some(expected), live).await.0
+    }
+    async fn complete_answer(
+        &mut self,
+        id: &str,
+        token: &Value,
+        expected: Option<&str>,
+        live: bool,
+    ) -> (Value, String) {
         let mut responded = false;
-        let mut segment = None;
         let mut displayed = String::new();
-        while !responded || (live && segment.is_none()) {
+        let mut caption = String::new();
+        let mut pending = None;
+        let mut finished = !live;
+        let mut count = 0;
+        while !responded || !finished {
             let frame = self.frame().await;
             if frame["type"] == "response" {
-                assert_eq!(frame["id"], id, "late response: {frame}");
                 assert_eq!(frame["ok"], true, "{frame}");
+                if pending.is_some() && frame["id"].as_str() == pending.as_deref() {
+                    pending = None;
+                    finished = frame["payload"]["finished"].as_bool().unwrap();
+                    continue;
+                }
+                assert_eq!(frame["id"], id, "late response: {frame}");
                 assert_eq!(&frame["runtime"], token);
                 responded = true;
                 if !live {
-                    displayed = frame["payload"]["scene"]["speech"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned();
+                    displayed = frame["payload"]["scene"]["speech"].as_str().unwrap().to_owned();
+                    caption = displayed.clone();
                 }
             }
             if frame["event"] == "presentation.segment" {
-                assert!(live);
+                assert!(live && pending.is_none());
                 assert_eq!(&frame["runtime"], token, "late segment: {frame}");
-                displayed = frame["payload"]["scene"]["speech"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned();
-                assert_eq!(frame["payload"]["final"], true);
-                segment = Some(frame["payload"].clone());
+                let mut report = frame["payload"].clone();
+                caption = report["scene"]["speech"].as_str().unwrap().to_owned();
+                displayed.push_str(&caption);
+                report["runtime"] = token.clone();
+                report["status"] = json!("completed");
+                count += 1;
+                let receipt = format!("report-{id}-{count}");
+                self.send(&receipt, "presentation.segment.report", report).await;
+                pending = Some(receipt);
             }
         }
-        assert_eq!(displayed, expected);
-        let seen = self.event(&format!("reply {displayed}")).await;
-        assert_eq!(seen["reading"], expected);
-        if let Some(mut report) = segment {
-            report["runtime"] = token.clone();
-            report["status"] = json!("completed");
-            assert_eq!(
-                send_request(
-                    &mut self.socket,
-                    "report",
-                    "presentation.segment.report",
-                    &report
-                )
-                .await["ok"],
-                true
-            );
+        if let Some(expected) = expected {
+            assert_eq!(displayed, expected);
         }
+        let seen = self.event(&format!("reply {caption}")).await;
+        assert_eq!(seen["reading"], caption);
         assert_eq!(seen["followup"], true);
-        seen["runtime"].clone()
+        (seen["runtime"].clone(), displayed)
     }
 }
+
+mod dialogue {include!("dialogue_tests.rs");}
 
 const STORY: &str = "给我讲一个小兔的故事";
 const CHANGE: &str = "补一句，把小兔换成小狗";
@@ -860,4 +868,74 @@ mod fixture_scenarios {
             rig.finish().await;
         }).await.expect("sleep deadline");
     }
+}
+
+#[tokio::test]
+async fn responsive_two_jobs() {
+    use crate::brain::tasks::{NewTask, TaskResult, TaskState};
+    use tokio::sync::Notify;
+    timeout(Duration::from_secs(40), async {
+        let mut rig = Rig::new().await;
+        let mut model = Model::start(&rig).await;
+        let (old, conversation) = rig.open_chat(false).await;
+        let (started, mut running) = tokio::sync::mpsc::channel(2);
+        let finish = Arc::new(Notify::new());
+        let release = finish.clone();
+        rig.brain.tasks.register_handler("agent.work", Arc::new(move |mut ctx| {
+            let (started, release) = (started.clone(), release.clone());
+            Box::pin(async move {
+                started.send(ctx.task.task_id.clone()).await.unwrap();
+                tokio::select! {
+                    _ = ctx.cancelled.changed() => Err("cancelled".into()),
+                    _ = release.notified() => Ok(TaskResult::success("恐龙资料准备好了。",vec![],json!({}))),
+                }
+            })
+        })).unwrap();
+        let submit = |name:&str| {
+            let source = rig.brain.memory.journal_input(&crate::memory::JournalInput {
+                turn_id: format!("source-{name}"), activation_id: conversation.clone(),
+                utterance_id: None, text: name.into(), occurred_at_ms: crate::time::now_ms() as i64,
+                input_kind: "text".into(), speaker_person_id: None, private_profile_id: None,
+                allow_cloud: false, metadata: json!({}),
+            }).unwrap();
+            rig.brain.tasks.submit(NewTask {
+                household_id: source.household_id, daily_conversation_id: source.daily_conversation_id,
+                conversation_turn_id: source.conversation_turn_id, capability: "agent.work".into(),
+                input: json!({"prompt":name,"activation_id":conversation}), intent_key: format!("intent-{name}"),
+            }, false).unwrap().task_id
+        };
+        let math = submit("math");
+        let dinos = submit("dinosaurs");
+        rig.brain.tasks.start().await.unwrap();
+        let ids = [running.recv().await.unwrap(), running.recv().await.unwrap()];
+        assert!(ids.contains(&math) && ids.contains(&dinos));
+        rig.ask("old", STORY, &old).await;
+        let (_, late) = model.pending(STORY).await;
+        // Hold the provider beyond the initial wake debounce, then stop and
+        // immediately touch again. No delay is inserted after Stop.
+        assert_eq!(rig.event("tick 500").await["conversation"], "thinking");
+        assert_eq!(rig.event("stop").await["uplink"], false);
+        rig.interrupt("session.close", &old).await;
+        let _ = late.send(OLD.into());
+        for id in [&math, &dinos] {
+            assert_eq!(rig.brain.tasks.get(id).unwrap().state, TaskState::Running);
+        }
+        let (fresh, _) = rig.open_chat(false).await;
+        rig.ask("fresh", "星星呢", &fresh).await;
+        let (_, reply) = model.pending("星星呢").await;
+        reply.send("一起数星星吧。".into()).unwrap();
+        rig.receive_answer("fresh", &fresh, "一起数星星吧。", false).await;
+        rig.brain.tasks.cancel(&math).await.unwrap();
+        while rig.brain.tasks.get(&math).unwrap().state != TaskState::Cancelled {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(rig.brain.tasks.get(&dinos).unwrap().state,TaskState::Running);
+        finish.notify_one();
+        while rig.brain.tasks.get(&dinos).unwrap().state != TaskState::Succeeded {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(rig.brain.tasks.inbox_state(&dinos).unwrap().as_deref(),Some("pending_delivery"));
+        assert_eq!(rig.brain.tasks.attempts(&dinos).unwrap().len(),1);
+        rig.finish().await;
+    }).await.expect("two jobs must not stall Stop or the next conversation");
 }

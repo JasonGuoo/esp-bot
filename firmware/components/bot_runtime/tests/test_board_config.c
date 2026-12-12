@@ -101,6 +101,7 @@ static void streaming_not_permitted(bot_audio_session_state_t *s) { streaming(s)
 static void spoken_wake(bot_audio_session_state_t *s) { s->activation = BOT_ACTIVATION_WAKE_WORD; }
 static void spoken_supplement(bot_audio_session_state_t *s) { spoken_wake(s); s->supplement_turn = true; }
 static void touch_wake(bot_audio_session_state_t *s) { s->activation = BOT_ACTIVATION_TOUCH; }
+static void touch_supplement(bot_audio_session_state_t *s) { touch_wake(s); s->supplement_turn = true; }
 static void waiting_followup(bot_audio_session_state_t *s) { s->conversation = BOT_CONVERSATION_WAITING; s->followup_armed = true; }
 static void thinking(bot_audio_session_state_t *s) { s->conversation = BOT_CONVERSATION_THINKING; }
 static void thinking_live(bot_audio_session_state_t *s) { thinking(s); s->live_turns = true; }
@@ -126,7 +127,8 @@ static void test_session_table(void)
         { "utterance not permitted", make(streaming_not_permitted), true, { .retain_start = true, .local_commands = true } },
         { "spoken wake guards noise onset", make(spoken_wake), true, { .require_onset_energy = true, .local_commands = true } },
         { "explicit supplement retains onset", make(spoken_supplement), true, { .local_commands = true } },
-        { "manual wake retains onset", make(touch_wake), true, { .local_commands = true } },
+        { "manual wake guards noise onset", make(touch_wake), true, { .require_onset_energy = true, .local_commands = true } },
+        { "touch supplement retains onset", make(touch_supplement), true, { .local_commands = true } },
         { "waiting for follow-up", make(waiting_followup), true, { .require_onset_energy = true, .local_commands = true } },
         { "thinking, no live turns", make(thinking), true, { .stop_only = true } },
         { "thinking, live turns", make(thinking_live), true, { .allow_wait_supplement = true, .stop_only = true } },

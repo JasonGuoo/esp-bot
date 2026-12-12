@@ -797,6 +797,12 @@ class Worker:
         fail("display_image_too_large", "Prepared image exceeds the display limit.")
 
     def dispatch(self, op: str, payload: dict) -> dict:
+        if op == "preload_asr":
+            fields(payload, set())
+            if self.rma_asr is None:
+                return {"loaded": False}
+            self.rma_asr.start()  # verifies engine, pinned revision and weights
+            return {"loaded": self.rma_asr.health()["loaded"]}
         if op in {"health", "unload", "voices"}:
             fields(payload, set())
         handlers = {

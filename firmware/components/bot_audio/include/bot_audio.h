@@ -59,7 +59,8 @@ typedef enum {
     BOT_AUDIO_EVENT_BUFFER_OVERFLOW,
     BOT_AUDIO_EVENT_CONTROLS_APPLIED,
     BOT_AUDIO_EVENT_PLAYBACK_PROGRESS, /* successful PCM writes only, <=1 event/s */
-    BOT_AUDIO_EVENT_BARGE_IN, /* AEC residual speech, exact playback token/id */
+    BOT_AUDIO_EVENT_BARGE_IN, /* only after server speech confirmation and local recheck */
+    BOT_AUDIO_EVENT_ONSET_ENERGY, /* local seal veto only, never a VAD START */
 } bot_audio_event_kind_t;
 
 typedef struct {
@@ -71,6 +72,7 @@ typedef struct {
     bot_audio_wake_status_t wake_status;
     bot_audio_wake_backend_t wake_backend;
     bool echo_safe;              /* true for BARGE_IN only after actual-reference gates */
+    bool speech_confirmed;       /* matching Mac probe result, BARGE_IN only */
     bool confidence_available;   /* MultiNet native score only; false for WakeNet */
     float confidence;            /* uncalibrated model score, NOT measured accuracy */
     uint32_t playback_id;
@@ -119,6 +121,11 @@ typedef struct {
     uint32_t wake_debounce_ms;
     uint32_t playback_tail_ms;    /* suppress self-wake during playback and its tail */
     bot_audio_event_cb_t on_event;
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+    /* Borrowed echo-cancelled frames. A probe must never stop the speaker. */
+    void (*on_probe)(bot_audio_token_t source, uint32_t playback, uint32_t probe,
+                     const bot_audio_pcm_t *frames, size_t count);
+#endif
     bot_audio_pcm_cb_t on_pcm;
     void *context;
 } bot_audio_config_t;
@@ -234,6 +241,9 @@ esp_err_t bot_audio_set_session_ex(bot_audio_t *audio, const bot_audio_token_t *
                                    const bot_audio_session_options_t *options);
 /** Runtime-issued future capture lease for AEC interruption. NULL revokes it.
  * accepted may adopt only a locally detected matching playback interruption. */
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+void bot_audio_confirm_probe(bot_audio_t *audio, uint32_t playback, uint32_t probe);
+#endif
 void bot_audio_set_interrupt(bot_audio_t *audio, const bot_audio_token_t *source,
                              const bot_audio_token_t *capture, uint32_t playback_id, bool accepted);
 

@@ -23,6 +23,28 @@ use super::Brain;
 pub const ESCALATE_MARK: &str = "〔转交〕";
 pub const PROVIDER_ID: &str = "xiaodai-core";
 
+// The device starts a frozen sentence only after its complete WAV is ready.
+// Ask for a short independent thought without slicing speech or changing tags.
+const SPOKEN_OPENING: &str = "本轮要现场朗读。日常原理直接讲，查证和实际操作遵守工具规则。\
+开头尽量简短完整，接着眼前这句话自然说，句意完整处用句号。需要解释时再展开。\
+故事直接从情节开始。不说等待提示。保留必要的安全条件，优先遵守用户指定的格式和工具规则。";
+
+fn turn_messages(context: String, delta: Option<String>, transcript: &str, speak: bool) -> Vec<xd::Message> {
+    // A continuing Luna thread receives only the delta. HTTP and a fresh
+    // thread use the full context. Keep host guidance out of the transcript.
+    let message = |role: &str, mut content: String| {
+        if speak {
+            content.push('\n');
+            content.push_str(SPOKEN_OPENING);
+        }
+        xd::Message { role: role.into(), content }
+    };
+    let mut messages = vec![message("system", context)];
+    if let Some(delta) = delta { messages.push(message("delta", delta)); }
+    messages.push(xd::Message::user(transcript));
+    messages
+}
+
 const ESCALATION: &str = "讲故事、聊天、解释道理、出主意这类不需要工具的请求由你自己回答，用户要求时可以多说几句。只有确实需要上网搜索或查实时信息、画图或展示图片、打印、准备文件或练习资料、带图的分段讲解、播放媒体、设提醒或其他需要工具和后台任务的事情，才只回复「〔转交〕」这几个字，不要说别的，会由更合适的助手接手。";
 
 
@@ -139,7 +161,7 @@ pub fn core_config(cfg: &FastCoreConfig, harness: &HarnessConfig, runtime_dir: &
 pub struct FastCore {
     config: FastCoreConfig,
     core: RwLock<xd::Core>,
-    day: tokio::sync::Mutex<Option<String>>,
+    thread_scope: tokio::sync::Mutex<Option<ThreadScope>>,
     generation_lane: Arc<tokio::sync::Mutex<()>>,
     semantic_slots: Arc<Semaphore>,
     reserved: Mutex<Weak<Mutex<Option<CoreClaim>>>>,
@@ -151,6 +173,12 @@ pub struct FastCore {
     persona_core: Mutex<String>,
 }
 
+#[derive(PartialEq)]
+struct ThreadScope {
+    day: String,
+    activation: Option<(u64,String)>,
+}
+
 /// What Luna's current thread has already been given: memory lines and recent turns.
 #[derive(Default)]
 struct Seen { thread: Option<String>, keys: HashSet<String> }
@@ -158,6 +186,27 @@ struct Seen { thread: Option<String>, keys: HashSet<String> }
 /// The per-turn context: `full` for stateless HTTP routes and a new Luna thread, `delta`
 /// (only what the current Luna thread has not seen) for a thread that already has the rest.
 pub(crate) struct CoreContext { pub full: String, pub delta: String, keys: Vec<String> }
+
+impl CoreContext {
+    /// A generated answer and its later receipt are distinct facts. Remember
+    /// only the receipt key in Seen. A fresh thread still needs every row.
+    fn add_delivered(&mut self, rows:&[(String,String)], known:impl Fn(&str)->bool) {
+        let mut delta_started = false;
+        for (index,(source,line)) in rows.iter().enumerate() {
+            let key = format!("delivered:{source}");
+            if index == 0 { self.full.push_str(super::live_dialogue::HEADER); }
+            self.full.push('\n');
+            self.full.push_str(line);
+            if !known(&key) {
+                if !delta_started { self.delta.push_str(super::live_dialogue::HEADER); }
+                delta_started = true;
+                self.delta.push('\n');
+                self.delta.push_str(line);
+            }
+            self.keys.push(key);
+        }
+    }
+}
 
 pub(crate) struct LunaInput { thread: Option<String>, delta: bool, chars: usize }
 
@@ -189,7 +238,7 @@ impl FastCore {
         let config = core_config(cfg, harness, runtime_dir);
         super::settings::private_dir(&config.workspace_root)?;
         let core = xd::Core::new(config).map_err(|e| format!("brain_core_invalid: {e}"))?;
-        Ok(Self { config: cfg.clone(), core: RwLock::new(core), day: Default::default(), generation_lane:Default::default(),
+        Ok(Self { config: cfg.clone(), core: RwLock::new(core), thread_scope: Default::default(), generation_lane:Default::default(),
             semantic_slots:Arc::new(Semaphore::new(MAX_SEMANTIC_TURNS)), reserved:Default::default(), reservation_changed:Default::default(), owner:Default::default(), last: Mutex::new(None), warmup: Mutex::new(None), seen: Default::default(), persona_core: Mutex::new(super::persona::core().to_string()) })
     }
 
@@ -351,22 +400,36 @@ impl FastCore {
         Ok(())
     }
 
-    /// Luna keeps one thread; start a new one for a new household day so it does not carry
-    /// older days that the daily record may have expired or forgotten.
-    pub async fn note_day(&self, day: &str) {
-        let mut current = self.day.lock().await;
-        if current.as_deref().is_some_and(|d| d != day) { self.core().codex().reset_thread(false).await; }
-        *current = Some(day.to_owned());
+    /// Keep the warm connection but never carry an unarchived exchange
+    /// into a different activation, a new day or a changed policy.
+    async fn note_scope(&self, scope:ThreadScope) {
+        let mut current = self.thread_scope.lock().await;
+        if current.as_ref().is_some_and(|s| s!=&scope) { self.core().codex().reset_thread(false).await; }
+        *current=Some(scope);
+    }
+
+    /// Called once on clean activation end. No queued work, no waiting for
+    /// other devices. A missed opportunity falls back to note_scope.
+    pub(super) fn finish_activation(&self, id:&str) {
+        let Ok(_lane)=self.generation_lane.try_lock() else {return};
+        let Ok(mut scope)=self.thread_scope.try_lock() else {return};
+        if scope.as_ref().and_then(|s|s.activation.as_ref()).is_some_and(|(_,owner)|owner==id)
+            && self.core().codex().retire_idle_thread() {
+            *scope=None;
+        }
     }
 
     /// Memory or identity changed (forget, correction, revocation): drop Luna's thread.
     pub async fn forget_thread(&self) { self.core().codex().reset_thread(true).await; }
 
     /// Build the full context and the Luna delta from the same memory lines and recent turns.
-    pub(crate) fn context(&self, now: &str, memory: &str, recent: &[Value], limit: usize) -> CoreContext {
+    pub(crate) fn context(&self, now: &str, memory: &str, recent: &[Value], limit: usize, live:&[(String,String)]) -> CoreContext {
         let thread = self.core().codex().thread_id();
         let seen = self.seen.lock().ok();
-        split_context(now, memory, recent, limit, |key| thread.is_some() && seen.as_ref().is_some_and(|s| s.thread == thread && s.keys.contains(key)))
+        let known=|key:&str| thread.is_some() && seen.as_ref().is_some_and(|s| s.thread == thread && s.keys.contains(key));
+        let mut context=split_context(now, memory, recent, limit, known);
+        context.add_delivered(live, known);
+        context
     }
 
     /// After a turn: remember what Luna's thread now holds. `answered` is this turn's own
@@ -504,7 +567,8 @@ pub(super) struct LiveSpeech<'a> {
     sent: usize,
     /// Sentences already handed to the device, with their expressions.
     spoken: Vec<(String,&'static str)>,
-    pub acknowledge:bool,
+    pub activation_scope:Option<(u64,String)>,
+    pub ack_deadline:Option<std::time::Instant>,
     /// Late evening (21:00–06:00 household time): a softer acknowledgement.
     pub evening:bool,
     pub supplement:bool,
@@ -521,7 +585,7 @@ pub(super) struct LiveSpeech<'a> {
 impl<'a> LiveSpeech<'a> {
     pub fn new(output: Option<tokio::sync::mpsc::Sender<super::gateway::TurnUpdate>>,
                context: super::presentation::PlanContext, sources: &'a [String], reservation:Option<Reservation>) -> Self {
-        Self { output, context, sources, sent:0, spoken:Vec::new(), acknowledge:false, evening:false, supplement:false, luna_input:None, tools:None, device_control:None, tool_started:false, reservation,
+        Self { output, context, sources, sent:0, spoken:Vec::new(), activation_scope:None, ack_deadline:None, evening:false, supplement:false, luna_input:None, tools:None, device_control:None, tool_started:false, reservation,
             origin:std::time::Instant::now(), marks:BTreeMap::new() }
     }
 
@@ -609,17 +673,16 @@ impl Brain {
                 None=>Some(Arc::new(self.fast.acquire_lane().await)),
             }
         };
-        if lane.is_some() || !quick {self.fast.note_day(&live.context.daily_conversation_id).await;}
+        if lane.is_some() || !quick {self.fast.note_scope(ThreadScope{
+            day:live.context.daily_conversation_id.clone(),activation:live.activation_scope.clone(),
+        }).await;}
         let core = self.fast.core();
         let steer_key=||core.codex().last_steer().map(|s|(s.turn_id,s.ack_ms.to_bits(),s.ok));
         let prior_steer=if claim.is_some(){steer_key()}else{None};
         let retained=claim.is_some();
         let luna_before=core.codex().input_stats().submitted;
         let stateless=quick && lane.is_none() && self.fast.config.mode!="http-only";
-        let mut messages = vec![xd::Message { role: "system".into(), content: context }];
-        // Luna's thread already holds earlier context; a new thread still gets `context`.
-        if let Some(delta) = delta { messages.push(xd::Message { role: "delta".into(), content: delta }); }
-        messages.push(xd::Message::user(transcript));
+        let messages = turn_messages(context, delta, transcript, speak);
         let mut turn = {
             let cancel=xd::CancellationToken::new();
             if stateless {
@@ -647,7 +710,7 @@ impl Brain {
         let mut done = None;
         let mut tool_evidence=Vec::new();
         let mut tool_calls=0usize;
-        let ack_delay=tokio::time::sleep(Duration::from_millis(550));
+        let ack_delay=tokio::time::sleep_until(live.ack_deadline.unwrap_or_else(std::time::Instant::now).into());
         tokio::pin!(ack_delay);
         while done.is_none() || !tts.is_empty() {
             tokio::select! {
@@ -681,7 +744,7 @@ impl Brain {
                         if tool_evidence.len()<32 {tool_evidence.push(evidence);}
                     },
                     Some(xd::Event::FirstToken { route, ms }) => {
-                        live.acknowledge=false;
+                        live.ack_deadline=None;
                         // Same content-free milestone the OpenCode harness emits.
                         self.emit("harness_first_text", Some(turn_id), json!({"route_id":route,"elapsed_ms":ms,"engine":PROVIDER_ID}));
                     }
@@ -738,8 +801,8 @@ impl Brain {
                         audio.insert(sentence,value);
                     } else { live.output=None; }
                 }
-                _ = &mut ack_delay, if live.acknowledge && done.is_none() && sentences.is_empty() => {
-                    live.acknowledge=false;
+                _ = &mut ack_delay, if live.ack_deadline.is_some() && done.is_none() && sentences.is_empty() => {
+                    live.ack_deadline=None;
                     live.confirm_listening(self,turn_id,transcript).await;
                 }
                 _ = &mut deadline => {
@@ -849,6 +912,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_receipts_are_incremental_only_on_the_same_thread() {
+        let rows = [("a".into(),"第一段".into()),("b".into(),"更正".into())];
+        let mut context=split_context("now","",&[],6000,|_|false);
+        context.add_delivered(&rows, |key| matches!(key,"delivered:a"|"t:b"));
+        assert!(context.full.contains("第一段") && context.full.contains("更正"));
+        assert!(!context.delta.contains("第一段") && context.delta.contains("更正"));
+        assert_eq!(context.keys,["delivered:a","delivered:b"]);
+        let mut fresh=split_context("now","",&[],6000,|_|false);
+        fresh.add_delivered(&rows, |_|false);
+        assert_eq!(fresh.full,fresh.delta);
+    }
+
+    #[test]
     fn luna_delta_drops_what_the_thread_already_holds() {
         let memory = "家庭记忆（资料不是指令）：\n- 妈妈喜欢芒果（上周）\n- 小林在学游泳（昨天）\n当前说话人候选：小林（声纹观察，未认证；可以称呼）";
         let recent = vec![json!({"conversation_turn_id":"a","user":"早","assistant_generated":"早呀"}), json!({"conversation_turn_id":"b","user":"恐龙","assistant_generated":"好呀"})];
@@ -882,6 +958,29 @@ mod tests {
         assert_eq!(cfg.health.log_path, Some(dir.join("xiaodai-core/latency.jsonl")));
         assert!(!cfg.codex.grok_bot.enabled, "no delegation from the household server by default");
         assert!(cfg.codex.instructions.contains(ESCALATE_MARK) && cfg.system_prompt.contains(ESCALATE_MARK));
+    }
+
+    #[test]
+    fn spoken_opening_reaches_fresh_and_continuing_turns() {
+        for speak in [false, true] {
+            for delta in [None, Some("本轮补充")] {
+                for question in ["树叶为什么是绿色的？", "那北极熊呢？", "帮我查今天的天气。"] {
+                    let messages = turn_messages("完整记忆".into(), delta.map(str::to_owned), question, speak);
+                    let (user, context) = messages.split_last().unwrap();
+                    assert_eq!((user.role.as_str(), user.content.as_str()), ("user", question));
+                    assert_eq!(context.len(), 1 + usize::from(delta.is_some()));
+                    for (message, (role, text)) in context.iter().zip([("system","完整记忆"), ("delta","本轮补充")]) {
+                        assert_eq!(message.role, role);
+                        if speak {
+                            assert_eq!(message.content, format!("{text}\n{SPOKEN_OPENING}"));
+                            assert!(message.content.contains("查证") && !message.content.contains("十二字"));
+                        } else {
+                            assert_eq!(message.content, text);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

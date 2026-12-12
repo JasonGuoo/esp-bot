@@ -180,6 +180,11 @@ static void audio_event(void *context, const bot_audio_event_t *source) {
     app_t *app = context;
     /* The transport only accepts SESSION-source hardware receipts. */
     brain_secure_audio_event(source);
+    if (source->kind == BOT_AUDIO_EVENT_VAD_STARTED || source->kind == BOT_AUDIO_EVENT_VAD_ENDED ||
+        source->kind == BOT_AUDIO_EVENT_CAPTURE_READY)
+        ESP_LOGI(TAG, "voice_rx turn=%lu t=%lu %s", (unsigned long)source->token.turn_id,
+            (unsigned long)(source->observed_us/1000), source->kind == BOT_AUDIO_EVENT_CAPTURE_READY ?
+            (source->available ? "ready" : "closed") : (source->kind == BOT_AUDIO_EVENT_VAD_STARTED ? "start" : "end"));
     bot_event_t event = { .source = BOT_SOURCE_AUDIO,
         .observed_ms = (uint32_t)(source->observed_us / 1000),
         .token = runtime_token(source->token) };
@@ -209,7 +214,10 @@ static void audio_event(void *context, const bot_audio_event_t *source) {
     case BOT_AUDIO_EVENT_BARGE_IN:
         event.kind = BOT_EVENT_BARGE_IN;
         event.data.playback.id = source->playback_id;
+        event.data.playback.speech_confirmed = source->speech_confirmed && source->echo_safe;
         break;
+    case BOT_AUDIO_EVENT_ONSET_ENERGY:
+        return; /* brain_secure observes this only as a veto, never a bus command */
     case BOT_AUDIO_EVENT_VAD_STARTED:
         event.kind = BOT_EVENT_UTTERANCE_STARTED;
         event.data.utterance.echo_safe = source->echo_safe;
@@ -1246,6 +1254,9 @@ void app_main(void) {
     tzset();
     bot_audio_config_t audio_cfg = board.audio;
     audio_cfg.on_event = audio_event; audio_cfg.on_pcm = audio_pcm; audio_cfg.context = app;
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+    audio_cfg.on_probe = brain_secure_probe;
+#endif
     esp_err_t err = bot_audio_create(&audio_cfg, &app->audio);
     if (err == ESP_OK) err = bot_audio_set_controls(app->audio, &config.voice_settings);
     if (err == ESP_OK) err = bot_audio_start(app->audio);

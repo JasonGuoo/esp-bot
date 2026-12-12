@@ -394,7 +394,8 @@ mod tests {
         let brain=Brain::new(root.clone(),None,Arc::new(|_|{})).unwrap();
         ctx.service_epoch=brain.assistant.service_epoch.clone();absent.service_epoch=ctx.service_epoch.clone();
         let recovered=dispatch(&brain,ctx.clone(),proposal.clone(),text).await;
-        assert_eq!(recovered.stage,ReceiptStage::Applied);assert_eq!(recovered.result["reminder_id"],domain["reminder_id"]);
+        assert_eq!(recovered.stage,ReceiptStage::Applied,"recovery result: {}",recovered.result);
+        assert_eq!(recovered.result["reminder_id"],domain["reminder_id"]);
         assert_eq!(dispatch(&brain,absent,proposal.clone(),text).await.stage,ReceiptStage::Unknown);
         assert_eq!(brain.memory.reminders(10).unwrap().len(),1);
         brain.memory.forget_all_household().unwrap();brain.assistant.refresh(&brain.memory).unwrap();

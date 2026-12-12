@@ -14,6 +14,16 @@ use super::{Brain, TurnInput, TurnOutput, media, plain_audio};
 mod segments;
 mod io;
 mod jobs;
+mod interruption;
+
+// One S31 playback queue (12 x 20 ms). A ready, receipt-gated TCP
+// stream can absorb a short lead. Schedule one frame per select so Stop
+// stays eligible. A full writer queue always falls back to a normal tick.
+fn prime_pcm_clock(clock: &mut tokio::time::Interval, plain: bool, receipts: bool, sent: u32) {
+    if plain && receipts && sent < 12 {
+        clock.reset_immediately();
+    }
+}
 
 pub const PATH: &str = "/v3/brain/ws";
 const MAX_JSON: usize = 4_500_000;
@@ -257,6 +267,8 @@ impl RetiredReminder {
 }
 
 struct Engagement {
+    dialogue: super::live_dialogue::Dialogue,
+    heard_summary: Option<(String,i64)>,
     sleep_supported:bool,
     conversation_id:String,
     token:RuntimeToken,
@@ -271,12 +283,13 @@ struct Engagement {
     proactive:Option<u32>,
 }
 
-/// A spoken acknowledgement is skipped this soon after the device's wake reply.
-const ACK_AFTER_WAKE: Duration = Duration::from_secs(5);
-
-fn slow_ack_eligible(live_voice_commit: bool, since_open: Duration, since_ack: Option<Duration>) -> bool {
-    live_voice_commit && since_open >= ACK_AFTER_WAKE
-        && since_ack.is_none_or(|elapsed| elapsed >= Duration::from_secs(20))
+/// Start the wait budget at commit, including ASR and preparation. A short
+/// first question may still get one cached line once the wake reply is clear.
+fn slow_ack_deadline(live_voice: bool, now: Instant, opened: Instant, last: Option<Instant>) -> Option<Instant> {
+    if !live_voice || last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(20)) {
+        return None;
+    }
+    Some((now + Duration::from_millis(120)).max(opened + Duration::from_secs(2)))
 }
 
 #[derive(Clone, Debug)]
@@ -313,6 +326,19 @@ impl DeviceOutput {
         if self.live { value["live_turns"] = json!(true); }
         value
     }
+}
+
+fn remember_segment(engagement:&mut Option<Engagement>,context:&Option<super::LiveTurnContext>,state:&segments::Delivery) {
+    let text=if state.audio_requested {state.current_spoken.as_deref()} else {state.current_rendered.as_deref()};
+    let (Some(session),Some(context),Some(text))=(engagement,context,text) else{return};
+    if session.proactive.is_some() || session.token!=state.token || session.conversation_id!=state.activation_id
+        || state.progress_only || !state.tasks.is_empty() || state.plan.context.task_id.is_some() {return;}
+    let Ok(mut current)=context.lock() else{return};
+    let source=&state.plan.context.conversation_turn_id;
+    if current.source!=*source || current.activation!=session.conversation_id {return;}
+    let room=650usize.saturating_sub(current.delivered.chars().count());
+    current.delivered.extend(text.chars().take(room));
+    session.dialogue.record(&session.conversation_id,source,&current);
 }
 
 fn device_turn_input(session: &Engagement, turn_id: String, text: Option<String>, wav_base64: Option<String>) -> TurnInput {
@@ -398,6 +424,7 @@ pub(super) struct Completed {
     token: RuntimeToken,
     compact: bool,
     audio_requested: bool,
+    lead: LeadDecision,
     processing_time: Duration,
     result: Result<TurnOutput, String>,
 }
@@ -433,6 +460,7 @@ impl DisplayResult {
     }
 }
 struct Playback {
+    probe_started:bool,
     turn_id:String, stream_id:u32, token:RuntimeToken, pcm:Vec<u8>, offset:usize, sequence:u32,
     hardware_receipts:bool, ready:bool, sent_complete:bool, hardware_started:bool, transport_failed:bool,
     created:Instant, ready_at:Option<Instant>,ready_timeout:Duration,
@@ -518,6 +546,7 @@ fn reject(status:StatusCode,reason:&str)->ErrorResponse {
 }
 
 async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut shutdown:watch::Receiver<bool>,online:Arc<StdMutex<BTreeMap<String,usize>>>)->Result<(),String> {
+    plain_audio::tune_voice_socket(&stream);
     let local_ip=stream.local_addr().map_err(|_|"local_address_unavailable")?.ip();
     let peer_ip=stream.peer_addr().map_err(|_|"peer_address_unavailable")?.ip();
     let tls=timeout(Duration::from_secs(10),acceptor.accept(stream)).await.map_err(|_|"tls_timeout")?.map_err(|_|"tls_handshake_failed")?;
@@ -549,7 +578,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
     let _volume_peer=VolumePeer{brain:Arc::clone(&brain),device:device_id.clone(),connection:volume_connection.clone()};
     let mut cancellations=brain.cancellations();
     let mut progress=brain.progress();
-    send(&mut socket, Message::Text(json!({"v":3,"type":"welcome","device_id":device_id,"capabilities":["assistant.text","audio.pcm16","speaker.candidate","scene.cards",DISPLAY_REPLY_CAPABILITY,AUDIO_REPLY_CAPABILITY,"presentation.segments.v1","conversation.live.v1","proactive.v1"],"sample_rate":16000,"max_audio_seconds":30,"requires_activation":true}).to_string())).await.map_err(|_|"ws_write_failed")?;
+    send(&mut socket, Message::Text(json!({"v":3,"type":"welcome","device_id":device_id,"capabilities":["assistant.text","audio.pcm16","speaker.candidate","scene.cards",DISPLAY_REPLY_CAPABILITY,AUDIO_REPLY_CAPABILITY,"presentation.segments.v1","conversation.live.v1","proactive.v1","speech.probe.v1"],"sample_rate":16000,"max_audio_seconds":30,"requires_activation":true}).to_string())).await.map_err(|_|"ws_write_failed")?;
     let mut engagement:Option<Engagement>=None;
     let mut supplement:Option<(RuntimeToken,super::Supplement)>=None;
     let mut first_speech:Option<FirstSpeech>=None;
@@ -561,6 +590,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
     let (completion_tx,mut completion_rx)=mpsc::channel::<TurnUpdate>(LIVE_QUEUE);
     let mut active:Option<ActivePeer>=None;
     let mut playback:Option<Playback>=None;
+    let mut probes = JoinSet::<Option<interruption::Probe>>::new();
     let mut playback_receipt:Option<PlaybackReceipt>=None;
     let mut display_result:Option<DisplayResult>=None;
     let mut delivery:Option<segments::Delivery>=None;
@@ -571,7 +601,8 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
     let mut pending_lead: Option<PreparedLead> = None;
     let mut inflight_lead: Option<PreparedLead> = None;
     let mut held: HashMap<String, String> = HashMap::new();
-    let mut lead_preparing: Option<String> = None;
+    let mut lead_preparing: Option<(String,u64)> = None;
+    let mut segment_reports: JoinSet<(String,String,Result<(),String>)> = JoinSet::new();
     let mut task_queries = JoinSet::new();
     let mut preparations = jobs::Preparations::new();
     let mut spoken_leads: BTreeSet<String> = BTreeSet::new();
@@ -598,7 +629,13 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
     let mut retired_reminders=std::collections::VecDeque::<RetiredReminder>::new();
     let mut proactive_clock=interval(Duration::from_secs(20));
     let mut last_packet=Instant::now();
+    let mut user_activation:Option<String>=None;
     loop {
+        if engagement.is_none() {
+            if let Some(id)=user_activation.take().filter(|_|brain.accepting.load(std::sync::atomic::Ordering::Acquire)) {
+                brain.fast.finish_activation(&id);
+            }
+        }
         while retired_reminders.front().is_some_and(|r|r.retired.elapsed()>Duration::from_secs(30)){retired_reminders.pop_front();}
         // Drain revocations before scheduling another frame. A lost broadcast
         // fences all reminder playback; it never interrupts an ordinary turn.
@@ -662,7 +699,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
             playback=None;plain=None;display_result=None;
             brain.emit("device.presentation.unconfirmed",Some(&state.turn_id),json!({"code":"playback_report_timeout"}));
         }
-        if let Some(state)=delivery.as_mut() {
+        if let Some(state)=delivery.as_mut().filter(|state| !state.report_pending && (state.current.is_none() || playback.is_some())) {
             match state.next(&brain) {
                 Ok(Some((event,clip,result)))=>{display_result=Some(result);playback=clip;playback_receipt=None;
                     if send(&mut socket,Message::Text(event.to_string())).await.is_err(){break;}audio_clock.reset();},
@@ -679,6 +716,15 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
         let playback_transport=plain.as_ref().map(|transport|transport.outgoing.clone());
         tokio::select! {
             _=shutdown.changed()=>break,
+            done=probes.join_next(), if !probes.is_empty()=>{
+                let verdict=done.and_then(Result::ok).flatten()
+                    .and_then(|probe|probe.result(playback.as_ref(),fence_gen));
+                brain.emit("device.speech_probe",None,json!({"device_id":device_id,
+                    "status":if verdict.is_some(){"confirmed"}else{"declined"}}));
+                if let Some(event)=verdict {
+                    if send(&mut socket,Message::Text(event)).await.is_err(){break;}
+                }
+            },
             change=reminder_revocations.recv()=>{next_reminder_revocation=Some(change.unwrap_or(None));},
             _=revoked.changed()=>{if !brain.credentials.authenticate(&device_id,&credential){break;}},
             _=socket.failed()=>break,
@@ -760,6 +806,44 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                 }
             },
             _=preparations.reap(), if !preparations.is_empty()=>{},
+            report=segment_reports.join_next(), if !segment_reports.is_empty()=>{
+                let Some(Ok((id,lease,result)))=report else {break;};
+                let Some(state)=delivery.as_mut().filter(|s|s.report_pending && s.lease_id==lease) else {
+                    if send(&mut socket,Message::Text(response_error(&id,"presentation_receipt_stale"))).await.is_err(){break;}
+                    continue;
+                };
+                if let Err(error)=result {
+                    let token=state.token;
+                    if active.as_ref().is_some_and(|a|a.turn_id==state.turn_id) {active.take();}
+                    if pending_reminder.as_ref().is_some_and(|r|r.token==token) {pending_reminder=None;}
+                    retire_outputs(&brain,&mut held,Some(lease));
+                    inflight_lead=None;
+                    delivery=None;playback=None;if audio.is_none(){plain=None;}display_result=None;
+                    let event=json!({"v":3,"type":"event","event":"session.cancelled","runtime":token,"code":error});
+                    if send(&mut socket,Message::Text(event.to_string())).await.is_err(){break;}
+                    if send(&mut socket,Message::Text(response_error(&id,&error))).await.is_err(){break;}
+                    continue;
+                }
+                if state.current.as_ref().is_some_and(|segment|inflight_lead.as_ref().is_some_and(|lead|lead.segment_ids.contains(segment))) {
+                    if let Some(lead)=inflight_lead.take() {
+                        spoken_leads.insert(lead.key.clone());
+                        record_played_lead(engagement.as_mut(),&brain,&state.activation_id,&lead,&lease,&state.playback_id);
+                    }
+                }
+                else if !state.audio_requested {
+                    // A silent live client confirms its caption through a committed segment.
+                    remember_segment(&mut engagement,&context,state);
+                }
+                let finished=state.finish_report() && !state.live_content;
+                if finished {
+                    if let Some(task_id)=state.foreground_task.as_deref() {
+                        let _=brain.tasks.note_foreground(&state.turn_id,u64::from(state.token.turn_id),true,Some("delegated"),Some(task_id));
+                    }
+                    delivery=None;if audio.is_none(){plain=None;}context=None;
+                }
+                let response=json!({"v":3,"type":"response","id":id,"ok":true,"payload":{"recorded":true,"finished":finished}});
+                if send(&mut socket,Message::Text(response.to_string())).await.is_err(){break;}
+            },
             query=task_queries.join_next(), if !task_queries.is_empty()=>{
                 if let Some(Ok((fence,token,activation_id,Some(ready))))=query {
                     let current=fence==fence_gen && active.is_none() && audio.is_none() && playback.is_none() && delivery.is_none()
@@ -771,13 +855,13 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                             let result=jobs::prepare(segments::prepare_task(brain2,ready.task)).await;
                             let _=tx.send(segments::TaskReady{token,activation_id,task_id,progress_only:false,
                                 delivery_id:ready.delivery_id,delivery_revision:ready.delivery_revision,kind_result:ready.kind=="result",promise_full:ready.promise_full,result}).await;
-                        }).is_ok() {lead_preparing=Some(preparing_id);}
+                        }).is_ok() {lead_preparing=Some((preparing_id,fence));}
                     }
                 }
             },
             Some(ready)=task_ready_rx.recv()=>{
-                if lead_preparing.as_deref()==Some(ready.task_id.as_str()) && delivery.as_ref().is_none_or(|state| state.tasks.front()!=Some(&ready.task_id)) {
-                    lead_preparing=None;
+                if lead_preparing.as_ref().is_some_and(|(id,_)|id==&ready.task_id) && !ready.delivery_id.is_empty() && delivery.as_ref().is_none_or(|state| state.tasks.front()!=Some(&ready.task_id)) {
+                    if lead_preparing.take().is_none_or(|(_,fence)|fence!=fence_gen) {continue;}
                     let session_ok=engagement.as_ref().is_some_and(|session| session.conversation_id==ready.activation_id && session.proactive.is_none());
                     if session_ok && pending_lead.is_none() {
                         if let Ok((plan,segments))=ready.result {
@@ -787,6 +871,8 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                             let key=if ready.delivery_id.is_empty(){task.as_ref().map(|task| format!("{}:{}",task.task_id,task.state.as_str())).unwrap_or_else(|| ready.task_id.clone())}else{ready.delivery_id.clone()};
                             if !speech.is_empty() && !spoken_leads.contains(&key) {
                                 let segment_ids=segments.iter().map(|segment|segment.segment_id.clone()).collect();
+                                #[cfg(test)]
+                                let _=brain.progress_events.send(json!({"kind":"test.lead_prepared","task_id":ready.task_id}));
                                 pending_lead=Some(PreparedLead{task_id:ready.task_id,key,plan,segments,speech,awaiting,segment_ids,delivery_id:ready.delivery_id,delivery_revision:ready.delivery_revision,kind_result:ready.kind_result,promise_full:ready.promise_full,expansion:false});
                             }
                         }
@@ -1001,6 +1087,9 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                     }
                 }
                 clip.offset=end;clip.sequence+=1;
+                if clip.offset < clip.pcm.len() {
+                    prime_pcm_clock(&mut audio_clock, plain.is_some(), clip.hardware_receipts, clip.sequence);
+                }
                 if clip.offset==clip.pcm.len(){
                     let complete=json!({"v":3,"type":"event","event":"audio.complete","stream_id":clip.stream_id,"runtime":clip.token});
                     clip.sent_complete=true;
@@ -1086,7 +1175,12 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                     TurnUpdate::Completed(done) => *done,
                 };
                 // A cancel clears active; stale completion is discarded.
-                if active.as_ref().is_some_and(|turn|completed.turn_id==turn.turn_id) {
+                if active.as_ref().is_some_and(|turn|completed.turn_id==turn.turn_id && completed.token==turn.token && completed.id==turn.request_id) {
+                    match completed.lead {
+                        LeadDecision::Keep => {},
+                        LeadDecision::Defer => {pending_lead.take_if(|lead|lead.kind_result);},
+                        LeadDecision::Expand(lead) => pending_lead=Some(*lead),
+                    }
                     let turn = active.take().expect("matching active turn");
                     match completed.result {
                         Ok(mut output)=>{
@@ -1155,7 +1249,6 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                 let mut carried=None;
                                 let mut answer_without_lead=None;
                                 if brain.config.responsive.quick_decouple {
-                                    apply_turn_delivery(&brain, &activation, &output.transcript, &mut pending_lead).await;
                                     if turn.prefix.is_empty() {
                                         if let Some(lead)=pending_lead.take() {
                                             match segments::prepend_lead(&brain,lead.plan.clone(),lead.segments.clone(),output.presentation.clone(),output.prepared_segments.clone()) {
@@ -1233,7 +1326,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                             if let Some(pcm)=pcm {
                                 playback_receipt=None;
                                 let now=Instant::now();
-                                playback=Some(Playback{turn_id:completed.turn_id,stream_id,token:completed.token,pcm,offset:0,sequence:0,
+                                playback=Some(Playback{probe_started:false,turn_id:completed.turn_id,stream_id,token:completed.token,pcm,offset:0,sequence:0,
                                     hardware_receipts,ready:!hardware_receipts,sent_complete:false,hardware_started:false,transport_failed:false,
                                     created:now,ready_at:if hardware_receipts{None}else{Some(now)},
                                     ready_timeout:Duration::from_secs(if display_result.as_ref().is_some_and(|r|r.image.is_some()){30}else{5})});
@@ -1265,11 +1358,6 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                             // enqueue TTS, a playback lease, or a failure-speech job.
                             let wants_failure_speech=completed.audio_requested && presentation && turn.prefix.is_empty()
                                 && !empty_input_error(&error);
-                            let heard=remembered_transcript(&brain,&completed.turn_id);
-                            let activation_id=engagement.as_ref().map(|session| session.conversation_id.clone()).unwrap_or_default();
-                            if !empty_input_error(&error) {
-                                apply_turn_delivery(&brain, &activation_id, &heard, &mut pending_lead).await;
-                            }
                             if wants_failure_speech && brain.config.responsive.quick_decouple && turn.prefix.is_empty() && !turn.acknowledgement_sent {
                                 if let Some(lead)=pending_lead.take() {
                                     let activation_id=engagement.as_ref().map(|session|session.conversation_id.clone()).unwrap_or_default();
@@ -1380,6 +1468,20 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                     Message::Ping(bytes)=>{if send(&mut socket, Message::Pong(bytes)).await.is_err(){break;}},
                     Message::Pong(_)=>{},
                     Message::Binary(bytes)=>{
+                        // Probe frames never append to (or clear) ordinary capture.
+                        if bytes.starts_with(interruption::MAGIC) {
+                            if probes.is_empty() && engagement.as_ref().is_some_and(|s|s.proactive.is_none()) {
+                                if let (Some(clip),Some(spoken))=(playback.as_mut(),
+                                    delivery.as_ref().and_then(|d| d.current_spoken.as_ref()).filter(|t|!t.is_empty())) {
+                                    if let Some(probe)=interruption::Probe::admit(&bytes,clip,fence_gen) {
+                                        let worker=Arc::clone(&brain.models);
+                                        let spoken=spoken.clone();
+                                        probes.spawn(async move {probe.check(&worker,bytes,spoken).await});
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         let result=if plain.is_some(){Err("audio_wrong_transport".to_string())}
                             else {audio.as_mut().ok_or_else(||"audio_session_required".to_string()).and_then(|(audio,_)|audio.push(&bytes))};
                         if let Err(error)=result{
@@ -1443,7 +1545,8 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                         }
                                     }
                                     context=None;first_speech=None;supplement=None;
-                                    engagement=Some(Engagement{sleep_supported:frame.payload["device_control_version"]==1,conversation_id:conversation_id.clone(),token,last_turn:None,last_user:Instant::now(),opened:Instant::now(),output,input_failures:0,proactive});
+                                    if proactive.is_none() {user_activation=Some(conversation_id.clone());}
+                                    engagement=Some(Engagement{dialogue:Default::default(),heard_summary:None,sleep_supported:frame.payload["device_control_version"]==1,conversation_id:conversation_id.clone(),token,last_turn:None,last_user:Instant::now(),opened:Instant::now(),output,input_failures:0,proactive});
                                     Ok(response)
                                 },
                                 "assistant.supplement"|"assistant.cancel"|"session.close"=>{
@@ -1467,6 +1570,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                         if token!=session.token && !closes_pending_supplement {return Err("stale_runtime".into());}
                                     }
                                     socket.fence();
+                                    if let Some(s)=engagement.as_mut(){s.heard_summary=None;if !is_supplement {s.dialogue=Default::default();}}
                                     supplement=if is_supplement {
                                         let session=engagement.as_ref().expect("validated session");
                                         let previous=format!("{}-{}",session.conversation_id,session.token.turn_id);
@@ -1587,7 +1691,8 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                 "audio.begin"=>{
                                     let session=engagement.as_mut().ok_or("explicit_session_required")?;
                                     if session.proactive.is_some(){return Err("proactive_session_is_speaker_only".into());}
-                                    if active.is_some() || audio.is_some() || playback.is_some() || foreground_delivery_blocks(delivery.as_ref(), brain.config.responsive.quick_decouple){return Err("session_busy".into());}
+                                    let capturing_next=delivery.as_ref().is_some_and(|d|d.accepting_followup);
+                                    if active.is_some() || audio.is_some() || playback.is_some() || (!capturing_next && foreground_delivery_blocks(delivery.as_ref(), brain.config.responsive.quick_decouple)){return Err("session_busy".into());}
                                     let token=parse_runtime(&frame.payload)?;session.check_token(token)?;
                                     if frame.payload.get("format").and_then(Value::as_str)!=Some("pcm_s16le") || frame.payload.get("sample_rate").and_then(Value::as_u64)!=Some(16000) || frame.payload.get("channels").and_then(Value::as_u64)!=Some(1){return Err("audio_format_unsupported".into());}
                                     let stream=stream_id(&frame.payload)?;
@@ -1617,6 +1722,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                     if clip.transport_failed {return Err("plain_audio_disconnected".into());}
                                     if !clip.ready {
                                         clip.ready=true;clip.ready_at=Some(Instant::now());audio_clock.reset();
+                                        prime_pcm_clock(&mut audio_clock, plain.is_some(), clip.hardware_receipts, clip.sequence);
                                         brain.emit("device.audio",Some(&clip.turn_id),json!({"device_id":device_id,
                                             "stream_id":stream,"status":"ready","runtime":token}));
                                     }
@@ -1686,21 +1792,17 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                     brain.emit("device.audio",Some(&clip.turn_id),json!({"device_id":device_id,
                                         "stream_id":stream,"status":status,"code":code,"runtime":token,
                                         "frames_sent":clip.sequence,"pcm_bytes":clip.pcm.len(),"frames_reported":frames,"bytes_reported":bytes,"written_samples":written,"first_speech":first,"device_commit_to_ack_ms":ack_ms,"device_monotonic_ms":observed}));
+                                    let mut is_lead=false;
                                     if status=="finished" {
                                         let lead_heard=delivery.as_ref().and_then(|state| state.current.clone()).filter(|id| inflight_lead.as_ref().is_some_and(|lead| lead.segment_ids.iter().any(|segment| segment==id)));
-                                        if lead_heard.is_some() {
+                                        is_lead=lead_heard.is_some();
+                                        if is_lead {
                                             if let Some(lead)=inflight_lead.take() {
                                                 let activation=delivery.as_ref().map(|state| state.activation_id.clone()).unwrap_or_default();
                                                 let lease=delivery.as_ref().map(|state| state.lease_id.clone()).unwrap_or_default();
                                                 let playback=delivery.as_ref().map(|state| state.playback_id.clone()).unwrap_or_default();
                                                 spoken_leads.insert(lead.key.clone());
-                                                record_played_lead(&brain,&activation,&lead,&lease,&playback);
-                                            }
-                                        }
-                                        if let (Some(current),Some(text))=(&context,delivery.as_ref().filter(|d|!d.progress_only).and_then(|d|d.current_spoken.as_deref())) {
-                                            if let Ok(mut current)=current.lock() {
-                                                let room=650usize.saturating_sub(current.delivered.chars().count());
-                                                current.delivered.extend(text.chars().take(room));
+                                                record_played_lead(engagement.as_mut(),&brain,&activation,&lead,&lease,&playback);
                                             }
                                         }
                                     }
@@ -1711,6 +1813,9 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                     if let Some(state)=delivery.as_mut(){
                                         state.record_hardware(&brain,match status{"started"=>"audio_started","finished"=>"audio_completed","failed"=>"failed",_=>"cancelled"},
                                             json!({"stream_id":stream,"frames":frames,"bytes":bytes,"code":code,"device_monotonic_ms":frame.payload["device_monotonic_ms"],"sample_position":frame.payload["sample_position"]}))?;
+                                        if status=="finished" && !is_lead && state.token==clip.token && state.turn_id==clip.turn_id {
+                                            remember_segment(&mut engagement,&context,state);
+                                        }
                                     }
                                     if status=="started" {
                                         if let Some(reminder)=pending_reminder.as_ref().filter(|r|r.token==token) {
@@ -1734,36 +1839,19 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                 },
                                 "presentation.segment.report"=>{
                                     if playback.is_some() && frame.payload["status"]=="completed" {return Err("presentation_audio_not_completed".into());}
-                                    let lead_heard=delivery.as_ref().and_then(|state| state.current.clone()).filter(|id| inflight_lead.as_ref().is_some_and(|lead| lead.segment_ids.iter().any(|segment| segment==id)));
-                                    let lead_activation=delivery.as_ref().map(|state| state.activation_id.clone());
                                     let state=delivery.as_mut().ok_or("presentation_not_active")?;
-                                    let finished=match state.report(&brain,&frame.payload){
-                                        Ok(done)=>done,
-                                        Err(error) if matches!(error.as_str(),"presentation_segment_failed"|"presentation_lease_revoked")=>{
-                                            let token=state.token;let activation=state.activation_id.clone();
-                                            if active.as_ref().is_some_and(|a|a.turn_id==state.turn_id) {active.take();}
-                                            if pending_reminder.as_ref().is_some_and(|r|r.token==token) {pending_reminder=None;}
-                                            let _=brain.tasks.revoke_outputs(Some(&activation));
-                                            release_unheard_lead(&brain, &mut held, &mut inflight_lead);
-                                            delivery=None;playback=None;plain=None;display_result=None;
-                                            send(&mut socket,Message::Text(json!({"v":3,"type":"event","event":"session.cancelled","runtime":token,"code":error}).to_string())).await?;
-                                            return Err(error);
-                                        },Err(error)=>return Err(error),
-                                    };
-                                    let finished = finished && !state.live_content;
-                                    if frame.payload["status"]=="completed" && lead_heard.is_some() {
-                                        if let Some(lead)=inflight_lead.take() {
-                                            spoken_leads.insert(lead.key.clone());
-                                            record_played_lead(&brain, lead_activation.as_deref().unwrap_or(""), &lead, &state.lease_id, &state.playback_id);
-                                        }
-                                    }
-                                    if finished {
-                                        if let Some(task_id)=state.foreground_task.clone() {
-                                            let _=brain.tasks.note_foreground(&state.turn_id, u64::from(state.token.turn_id), true, Some("delegated"), Some(&task_id));
-                                        }
-                                        delivery=None;plain=None;context=None;
-                                    }
-                                    Ok(json!({"recorded":true,"finished":finished}))
+                                    if segment_reports.len()>=4 {return Err("presentation_receipt_busy".into());}
+                                    let report=state.prepare_report(&frame.payload)?;
+                                    if frame.payload["status"]=="failed" {playback=None;}
+                                    let lease=state.lease_id.clone();
+                                    let id=frame.id.clone();
+                                    let worker=Arc::clone(&brain);
+                                    segment_reports.spawn(async move {
+                                        let result=jobs::storage(move || report.commit(&worker)).await.and_then(|r|r);
+                                        (id,lease,result)
+                                    });
+                                    pending=true;
+                                    Ok(json!({}))
                                 },
                                 "display.asset.read"=>{
                                     let token=parse_runtime(&frame.payload)?;
@@ -1830,9 +1918,6 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                         if audio.is_some(){return Err("audio_capture_in_progress".into());}
                                         Some(frame.payload.get("text").and_then(Value::as_str).ok_or("text_required")?.to_owned())
                                     };
-                                    let question=text.as_deref().unwrap_or("").trim().to_owned();
-                                    let activation_id=session.conversation_id.clone();
-                                    apply_turn_delivery(&brain, &activation_id, &question, &mut pending_lead).await;
                                     begin_foreground_turn(&brain,&mut socket,&device_id,session,&mut audio,&mut supplement,&mut context,&mut first_speech,&mut active,&mut display_result,last_ack,&completion_tx,&mut fence_gen,&mut pending_preps,frame.id.clone(),token,text,from_audio,frame.payload["device_monotonic_ms"].as_u64(),frame.payload["vad_end_ms"].as_u64()).await?;
                                     pending=true;Ok(json!({}))
                                 },
@@ -1888,49 +1973,48 @@ struct PreparedLead {
     expansion: bool,
 }
 
-async fn apply_turn_delivery(brain: &Arc<Brain>, activation: &str, transcript: &str, pending_lead: &mut Option<PreparedLead>) {
-    if !brain.config.responsive.quick_decouple { return; }
-    let kind = pending_lead.as_ref().map(|lead| if lead.kind_result { "result" } else { "needs_input" }).unwrap_or("result");
-    if kind == "result" && super::task_delivery::declines_expansion(transcript) {
-        if let Some(household) = brain.memory.household_settings().ok().and_then(|settings| settings["household_id"].as_str().map(str::to_owned)) {
-            let _ = brain.tasks.settle_partials(&household);
-        }
-        if pending_lead.as_ref().is_some_and(|lead| lead.kind_result) { *pending_lead = None; }
-        return;
-    }
-    if super::task_delivery::on_committed_turn(transcript, kind) == super::task_delivery::TurnDelivery::Defer {
-        let activation_id = activation.to_owned();
-        let brain2 = Arc::clone(brain);
-        let _ = tokio::task::spawn_blocking(move || {
-            let household = brain2.memory.household_settings().ok().and_then(|settings| settings["household_id"].as_str().map(str::to_owned))?;
-            brain2.tasks.defer_results(&household, &activation_id).ok()?;
-            brain2.tasks.settle_partials(&household).ok()
+enum LeadDecision {
+    Keep,
+    Defer,
+    Expand(Box<PreparedLead>),
+}
+
+async fn prepare_turn_lead(brain: &Arc<Brain>, activation: String, transcript: Option<&str>,
+                           summary: Option<(String,i64)>) -> LeadDecision {
+    use super::task_delivery::{asks_to_expand,declines_expansion,on_committed_turn,TurnDelivery};
+    let Some(text)=transcript.filter(|t|!t.trim().is_empty()) else {return LeadDecision::Keep};
+    let speaker=brain.named_person(&activation);
+    let expand=asks_to_expand(text);
+    let decline=declines_expansion(text);
+    if let Some((id,revision))=summary.filter(|_|expand || decline) {
+        let source=Arc::clone(brain);
+        let found=jobs::storage(move || {
+            let settings=source.memory.household_settings().ok()?;
+            let row=source.tasks.summary_reply(settings["household_id"].as_str()?,speaker.as_deref(),&id,revision,decline).ok()??;
+            if decline {return None;}
+            let task=source.tasks.task_for_delivery(&id).ok()?;
+            Some((row,task))
         }).await;
-        if pending_lead.as_ref().is_some_and(|lead| lead.kind_result) { *pending_lead = None; }
-        return;
+        let Ok(Some((row,task)))=found else {return LeadDecision::Defer};
+        let task_id=task.task_id.clone();
+        let Ok((plan,segments))=jobs::prepare(segments::prepare_line(Arc::clone(brain),task,&row.result_text)).await else {
+            return LeadDecision::Defer;
+        };
+        let segment_ids=segments.iter().map(|s|s.segment_id.clone()).collect();
+        return LeadDecision::Expand(Box::new(PreparedLead {
+            task_id,key:row.delivery_id.clone(),plan,segments,speech:row.result_text,awaiting:false,segment_ids,
+            delivery_id:row.delivery_id,delivery_revision:row.revision,kind_result:true,promise_full:true,expansion:true,
+        }));
     }
-    if super::task_delivery::asks_to_expand(transcript) {
-        if let Some(household) = brain.memory.household_settings().ok().and_then(|settings| settings["household_id"].as_str().map(str::to_owned)) {
-            let speaker = brain.named_person(activation);
-            if let Ok(Some(row)) = brain.tasks.expansion_target(&household, speaker.as_deref()) {
-                if let Ok(task) = brain.tasks.task_for_delivery(&row.delivery_id) {
-                    let task_id = task.task_id.clone();
-                    if let Ok((plan, segments)) = segments::prepare_line(Arc::clone(brain), task, &row.result_text).await {
-                        let segment_ids = segments.iter().map(|segment| segment.segment_id.clone()).collect();
-                        let speech = row.result_text.clone();
-                        *pending_lead = Some(PreparedLead {
-                            task_id, key: row.delivery_id.clone(), plan, segments, speech, awaiting: false, segment_ids,
-                            delivery_id: row.delivery_id, delivery_revision: row.revision, kind_result: true, promise_full: true, expansion: true,
-                        });
-                    }
-                }
-            }
-        }
-    } else if super::task_delivery::declines_expansion(transcript) {
-        if let Some(household) = brain.memory.household_settings().ok().and_then(|settings| settings["household_id"].as_str().map(str::to_owned)) {
-            let _ = brain.tasks.settle_partials(&household);
-        }
+    // A bare "yes" without a confirmed summary cannot opt into a different result.
+    if on_committed_turn(text,"result")==TurnDelivery::Defer && brain.tasks.hint_pending() {
+        let source=Arc::clone(brain);
+        let _=jobs::storage(move || {
+            let settings=source.memory.household_settings().ok()?;
+            source.tasks.defer_results(settings["household_id"].as_str()?,&activation,speaker.as_deref()).ok()
+        }).await;
     }
+    LeadDecision::Defer
 }
 
 fn retire_outputs(brain:&Arc<Brain>,held:&mut HashMap<String,String>,current:Option<String>) {
@@ -1975,16 +2059,6 @@ fn failure_releases_current(event: &BackgroundPrep, fence_now: u64, active: Opti
     matches!(failure_disposition(*spoke, speech_ready, fresh), FailureDisposition::Interrupt | FailureDisposition::Speak)
 }
 
-fn remembered_transcript(brain: &Brain, turn_id: &str) -> String {
-    if let Some(text) = brain.understood_text(turn_id).filter(|text| !text.is_empty()) {
-        return text;
-    }
-    brain.memory.household_rpc("household.source", &json!({"conversation_turn_id": turn_id}))
-        .ok().flatten()
-        .and_then(|value| value["text"].as_str().or_else(|| value["input_text"].as_str()).map(str::to_owned))
-        .unwrap_or_default()
-}
-
 fn claim_sent_lead(brain: &Brain, held: &mut HashMap<String, String>, lead: &PreparedLead, lease: &str, playback: &str) -> bool {
     if lead.delivery_id.is_empty() { return true; }
     if brain.tasks.claim_delivery(&lead.delivery_id, lead.delivery_revision, lease, playback).is_ok() {
@@ -2008,7 +2082,7 @@ fn release_unheard_lead(brain: &Brain, held: &mut HashMap<String, String>, infli
 
 /// The played result is its own household row. The user's turn keeps the answer
 /// orchestration already stored, including a partial outcome.
-fn record_played_lead(brain: &Brain, activation: &str, lead: &PreparedLead, lease_id: &str, playback_id: &str) {
+fn record_played_lead(session: Option<&mut Engagement>, brain: &Brain, activation: &str, lead: &PreparedLead, lease_id: &str, playback_id: &str) {
     if activation.is_empty() || lead.speech.trim().is_empty() { return; }
     let Ok(task) = brain.tasks.get(&lead.task_id) else { return };
     let state = task.state.as_str();
@@ -2030,7 +2104,11 @@ fn record_played_lead(brain: &Brain, activation: &str, lead: &PreparedLead, leas
     if !lead.delivery_id.is_empty() && !lease_id.is_empty() {
         if let Ok(Some(row)) = brain.tasks.inbox_row(&lead.task_id) {
             if row.delivery_id == lead.delivery_id {
-                let _ = brain.tasks.apply_playback(&lead.delivery_id, row.revision, lease_id, true, &lead.speech, lead.promise_full);
+                if brain.tasks.apply_playback(&lead.delivery_id, row.revision, lease_id, true, &lead.speech, lead.promise_full).as_deref()==Ok("partial") {
+                    if let Some(s)=session.filter(|s|s.conversation_id==activation) {
+                        s.heard_summary=Some((lead.delivery_id.clone(),row.revision+1));
+                    }
+                }
             }
         }
     }
@@ -2154,21 +2232,37 @@ async fn begin_foreground_turn(
     let supplement = supplement.take().filter(|(previous, _)| token.directly_follows(*previous)).map(|(_, item)| item);
     *context = session.output.as_ref().filter(|o| o.live).map(|_| super::LiveTurnContext::default());
     let shared_context = context.clone();
-    let acknowledge = slow_ack_eligible(live_output.is_some() && from_audio, session.opened.elapsed(), last_ack.map(|when| when.elapsed()));
+    let dialogue=session.dialogue.clone();
+    let ack_deadline = slow_ack_deadline(live_output.is_some() && from_audio, Instant::now(), session.opened, last_ack);
     let started_id = id.clone();
     let accepted_id = request_id.clone();
     let current_device_id=device_id.to_owned();
     let sleep_supported=session.sleep_supported;
+    let activation=session.conversation_id.clone();
+    let submitted=input.text.clone();
+    let summary=session.heard_summary.take();
+    let presentation=session.output.as_ref().is_some_and(|o|o.presentation);
     let task = tokio::spawn(async move {
         let started = Instant::now();
         let result = match input_error {
             Some(error) => Err(error),
             None => turn_brain.turn_with(input, false, super::DeviceWork {
-                output: live_output, candidate, supplement, acknowledge, context: shared_context, device_id:Some(current_device_id), sleep_supported,
+                output: live_output, dialogue, candidate, supplement, ack_deadline, context: shared_context, device_id:Some(current_device_id), sleep_supported,
                 spoken_device: audio_requested && compact,
             }).await,
         };
+        // This is the abortable producer, never the socket reader. A hung
+        // expansion must not prevent Stop or a new token being accepted.
+        let lead=if presentation && turn_brain.config.responsive.quick_decouple {
+            let transcript=match &result {
+                Ok(out) if out.device_control.is_none()=>Some(out.transcript.clone()),
+                Err(error) if !empty_input_error(error)=>submitted.or_else(||turn_brain.understood_text(&completion_id)),
+                _=>None,
+            };
+            prepare_turn_lead(&turn_brain,activation,transcript.as_deref(),summary).await
+        } else {LeadDecision::Keep};
         let _ = tx.send(TurnUpdate::Completed(Box::new(Completed {
+            lead,
             id: request_id, turn_id: completion_id, token, compact, audio_requested,
             processing_time: started.elapsed(), result,
         }))).await;
@@ -2439,6 +2533,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pcm_lead_is_bounded_to_one_hardware_queue_after_ready() {
+        // Use a long ordinary period so scheduler jitter cannot look like
+        // a priming tick. The production period remains 20 ms.
+        let mut clock = interval(Duration::from_secs(60));
+        clock.reset();
+        for sent in 0..12 {
+            prime_pcm_clock(&mut clock, true, true, sent);
+            timeout(Duration::from_secs(1), clock.tick()).await.unwrap();
+        }
+        for (plain, receipts, sent) in [(true,true,12), (true,true,13), (false,true,0), (true,false,0)] {
+            prime_pcm_clock(&mut clock, plain, receipts, sent);
+            assert!(timeout(Duration::from_millis(25), clock.tick()).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_frame_320_times_out_then_next_turn_accepts_a_late_tail() {
+        use tokio::io::AsyncWriteExt;
+        let (brain, mut socket, _, mut token) = presented_session(true, false).await;
+        for stream in [170u32, 171] {
+            let begin = send_request(&mut socket, &format!("begin-{stream}"), "audio.begin", &json!({
+                "stream_id":stream, "format":"pcm_s16le", "sample_rate":16000, "channels":1,
+                "transport":"plain_tcp_v1", "runtime":token
+            })).await;
+            assert_eq!(begin["ok"], true, "{}", begin["error"]);
+            let cfg = &begin["payload"]["plain_audio"];
+            let hex = cfg["key"].as_str().unwrap();
+            let secret = (0..32).map(|i| u8::from_str_radix(&hex[i*2..i*2+2], 16).unwrap()).collect::<Vec<_>>();
+            let mac = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret);
+            let mut pcm = TcpStream::connect((cfg["host"].as_str().unwrap(), cfg["port"].as_u64().unwrap() as u16)).await.unwrap();
+            let packet = |sequence| {
+                let mut body = vec![b'I'];
+                body.extend_from_slice(&media::output_frame(stream, sequence, &[0; 320]));
+                let tag = ring::hmac::sign(&mac, &body);
+                body.extend_from_slice(tag.as_ref());
+                let mut wire = (body.len() as u32).to_be_bytes().to_vec();
+                wire.extend_from_slice(&body);
+                wire
+            };
+            let prefix: Vec<_> = (0..319).flat_map(packet).collect();
+            pcm.write_all(&prefix).await.unwrap();
+            let id = format!("commit-{stream}");
+            socket.send(Message::Text(json!({"v":3,"type":"request","id":id,"method":"audio.commit",
+                "payload":{"stream_id":stream,"frames":320,"runtime":token}}).to_string())).await.unwrap();
+            let settled = |m: &Value| m["id"] == id || m["event"] == "turn.accepted";
+            if stream == 170 {
+                // Keep TCP open so only the drain deadline can release this capture.
+                let seen = read_until(&mut socket, Duration::from_secs(5), settled).await;
+                assert!(seen.iter().any(|m| m["id"] == id && m["error"]["code"] == "plain_audio_drain_timeout"), "{seen:?}");
+                assert!(!seen.iter().any(|m| m["event"] == "turn.accepted"));
+                token["turn_id"] = json!(2);
+                token["epoch"] = json!(8);
+            } else {
+                let early = read_until(&mut socket, Duration::from_millis(200), settled).await;
+                assert!(!early.iter().any(settled), "{early:?}");
+                pcm.write_all(&packet(319)).await.unwrap();
+                let seen = read_until(&mut socket, Duration::from_secs(2), settled).await;
+                assert!(seen.iter().any(|m| m["event"] == "turn.accepted"), "{seen:?}");
+            }
+        }
+        brain.stop().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_pending_commit_cannot_be_replaced_and_disconnect_settles_it() {
         let (brain,mut socket,_,token)=presented_session(true,false).await;
         let begun=send_request(&mut socket,"pending-begin","audio.begin",&json!({
@@ -2545,14 +2703,16 @@ mod tests {
 
     #[test]
     fn slow_ack_respects_wake_and_recent_speech() {
-        let wake = Duration::from_secs(5);
-        let cooldown = Duration::from_secs(20);
-        let tick = Duration::from_millis(1);
-        assert!(!slow_ack_eligible(true, wake - tick, None));
-        assert!(slow_ack_eligible(true, wake, None));
-        assert!(!slow_ack_eligible(true, wake, Some(cooldown - tick)));
-        assert!(slow_ack_eligible(true, wake, Some(cooldown)));
-        assert!(!slow_ack_eligible(false, wake, None));
+        let open = Instant::now();
+        let early = open + Duration::from_millis(800);
+        let normal = open + Duration::from_secs(3);
+        assert_eq!(slow_ack_deadline(true,early,open,None),Some(open + Duration::from_secs(2)));
+        let due = slow_ack_deadline(true,normal,open,None).unwrap();
+        assert_eq!(due,normal + Duration::from_millis(120));
+        assert!(due < normal + Duration::from_millis(800), "slow ASR consumes the wait budget");
+        assert!(slow_ack_deadline(false,normal,open,None).is_none());
+        assert!(slow_ack_deadline(true,open+Duration::from_millis(19999),open,Some(open)).is_none());
+        assert!(slow_ack_deadline(true,open+Duration::from_secs(20),open,Some(open)).is_some());
     }
 
     #[test]
@@ -2618,7 +2778,7 @@ mod tests {
     #[test]
     fn consecutive_empty_input_ends_after_one_retry_but_other_failures_reset_it() {
         let token=RuntimeToken{epoch:7,session_id:12,turn_id:1,focus_generation:0};
-        let mut session=Engagement{sleep_supported:false,conversation_id:"device-test".into(),token,opened:Instant::now(),
+        let mut session=Engagement{dialogue:Default::default(),heard_summary:None,sleep_supported:false,conversation_id:"device-test".into(),token,opened:Instant::now(),
             proactive:None,last_turn:None,last_user:Instant::now(),output:None,input_failures:0};
         assert!(!session.failed_input_exhausted("no_speech: empty transcription"));
         assert!(session.failed_input_exhausted("audio_too_quiet: low energy"));
@@ -2630,7 +2790,7 @@ mod tests {
     #[test]
     fn runtime_leases_advance_without_reopening_the_conversation() {
         let first = RuntimeToken { epoch: 7, session_id: 12, turn_id: 1, focus_generation: 0 };
-        let mut session = Engagement { sleep_supported:false, conversation_id: "device-test".into(), token: first, opened: Instant::now(), proactive: None,
+        let mut session = Engagement { dialogue:Default::default(),heard_summary:None, sleep_supported:false, conversation_id: "device-test".into(), token: first, opened: Instant::now(), proactive: None,
             last_turn: None, last_user: Instant::now(), output: None, input_failures:0 };
         assert!(session.check_token(first).is_ok());
         session.last_turn = Some(1);
@@ -2651,7 +2811,7 @@ mod tests {
     #[test]
     fn silent_output_is_explicit_and_caption_respects_utf8_boundary() {
         let token = RuntimeToken { epoch: 7, session_id: 12, turn_id: 1, focus_generation: 0 };
-        let mut session = Engagement { sleep_supported:false, conversation_id: "device-test".into(), token, opened: Instant::now(), proactive: None,
+        let mut session = Engagement { dialogue:Default::default(),heard_summary:None, sleep_supported:false, conversation_id: "device-test".into(), token, opened: Instant::now(), proactive: None,
             last_turn: None, last_user: Instant::now(), output: None, input_failures:0 };
         assert_eq!(device_turn_input(&session,"old".into(),Some("hello".into()),None).speak,Some(true));
         session.output=DeviceOutput::negotiate(&json!({"output":{"version":1,"audio":true,"cards":["text"]}})).unwrap();
@@ -3637,6 +3797,8 @@ for line in sys.stdin:
         let (socket, _) = connect_async_tls_with_config(request, None, false, Some(Connector::Rustls(Arc::new(tls)))).await.unwrap();
         socket
     }
+
+    include!("gateway/responsive_tests.rs");
 
     fn activation_task(brain: &Brain, conversation: &str, summary: &str, state: super::super::tasks::TaskState) -> String {
         let now = crate::time::now_ms() as i64;

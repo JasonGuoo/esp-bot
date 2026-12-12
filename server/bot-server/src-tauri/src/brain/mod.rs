@@ -32,6 +32,7 @@ mod latency;
 mod acks;
 mod memory_text;
 mod flow;
+mod live_dialogue;
 mod luna_tools;
 pub(crate) mod proactive;
 pub mod persona;
@@ -90,6 +91,9 @@ pub struct TurnOutput {
 
 #[derive(Clone,Default)]
 struct SpokenTurn {
+    activation:String,
+    day:String,
+    policy:u64,
     source:String,
     question:String,
     delivered:String,
@@ -104,11 +108,12 @@ struct Supplement {
 
 #[derive(Default)]
 struct DeviceWork {
+    dialogue:live_dialogue::Dialogue,
     device_id:Option<String>,
     sleep_supported:bool,
     supplement:Option<Supplement>,
     spoken_device:bool,
-    acknowledge:bool,
+    ack_deadline:Option<std::time::Instant>,
     context:Option<LiveTurnContext>,
     candidate:Option<media::CandidateAsr>,
     output:Option<tokio::sync::mpsc::Sender<gateway::TurnUpdate>>,
@@ -281,6 +286,11 @@ impl Brain {
             tokio::spawn(async move { fast.warmup().await; });
         }
         self.accepting.store(true,Ordering::Release);
+        // Starting this only at session.open meant the idle-only warmer could
+        // never have a line ready for the very first conversation.
+        if self.fast.enabled() && self.config.gateway.enabled {
+            self.warm_acknowledgements().await;
+        }
         if self.memory.retry_failed_memory_jobs().is_err() {
             self.emit("memory.retry_unavailable", None, json!({}));
         }

@@ -92,7 +92,7 @@ typedef struct {
         /* gesture: 0 tap, 1 long press, 2 rub, 3 drag; x/y are -100..100 screen offsets. */
         struct { bool intentional, supplement; uint8_t gesture; int8_t x, y; } touch;
         struct { bool echo_safe; } utterance;
-        struct { uint32_t id; bool local_response; bool preview;
+        struct { uint32_t id; bool local_response; bool preview; bool speech_confirmed;
             bot_playback_purpose_t purpose; bool presentation_managed; } playback; /* real bot_audio operation */
         struct { bool connected, authenticated, encrypted; } link;
         struct { bool available; esp_err_t error; } health;

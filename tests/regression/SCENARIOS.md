@@ -15,17 +15,17 @@
 | FWS-01 / firmware | 唤醒并提问，回答播完后不再唤醒（板级默认配置） | 回到 waiting 且 followup 已就绪，仍是同一会话；默认值被改动时此用例失败 | automated |
 | FWS-02 / firmware | 回答播放中本地停止 | 立即回到 idle，不保留 followup，也不允许上行音频 | automated |
 | FWS-03 / firmware | 思考中再次说完整唤醒词（已过唤醒去抖） | 放弃本次等待，300 ms 内以新一轮重新进入 listening | automated |
-| BOT-08 / firmware | 小呆答完唤醒应答后，环境底噪被 VAD 标成语音，随后家人才真正提问 | 低能量起音保留本轮授权；有效语音起音后保留轻声尾句并正常提交 | automated |
+| BOT-08 / firmware | 触摸或完整唤醒后，底噪被 VAD 标成语音，随后才真正提问；直流偏置或短脉冲不能触发；说完后夹杂零星噪声且 VAD 仍持续报告语音 | 低能量起音保留本轮授权；最近的轻声续说阻止提前结束；960 ms 中零星脉冲不会无限拖延提交 | automated |
 
 ## 采集、回答与对话连续性
 
 | ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
 | --- | --- | --- | --- |
-| VOI-01 / protocol | 请告诉我……树叶为什么是绿色的，停顿后继续 | 续说使暂停候选失效；本轮完整帧到齐才提交，尾句不丢 | automated |
+| VOI-01 / protocol | 请告诉我……树叶为什么是绿色的，停顿后继续；原始起音先于延迟的 VAD，噪声不能无限拖延提交。800 ms 起音缓存回放时发送线程暂停 2.2 秒 | 续说使暂停候选失效。队列容纳起音和一次短暂停发，判停后网络恢复不重等 200 ms。溢出、在途回调或采集版本变动不能提交残句。缺第 320 帧时超时释放，下一轮等到迟到尾帧才接收 | automated |
 | VOI-02 / protocol | 重复 commit、少帧、多帧、错误 stream、排空前断线 | 严格核对声明帧和本轮；重复提交不延长期限，断线结算 pending | automated |
 | VOI-03 / macOS/firmware | 两次没有听清；再发生其他故障或有效提问 | 空输入只自动重试一次；提示可见且有界，其他路径重置计数 | automated |
 | VOI-04 / macOS | 声纹很慢；后台 TTS 正忙；用户问普通问题 | ASR 独立前进；后台 TTS 让出前台首句通道，普通回答不等待身份 | automated |
-| VOI-05 / macOS | 慢回答、刚唤醒、近期已应声、首句先到 | 符合条件才短应一次；ACK 不占首句，已有正文不再插入等待提示 | automated |
+| VOI-05 / macOS | 慢回答、常识首问和追问、纯文字输入、道别与引用、近期已应声、缓存应声过长、ASR 先耗时或首句先到、控制和音频连接 | 空闲预载识别器，首句只借用已空闲的合成进程。语音首问和追问均提供短句直答提示，保留查证条件与原始输入。控制和音频连接启用 TCP_NODELAY。提交后 120 ms 和唤醒保护期都结束后才可应声，跳过明确道别和超过 1600 ms 的等待语 | automated |
 | VOI-06 / macOS | 讲六句带引号故事；后一句先准备好；最后一句超容量 | 只按顺序冻结不可变前缀；不丢中段，超容量明确说明尾部未送出 | automated |
 | VOI-07 / protocol | 讲小兔故事时补一句把小兔换成小狗；正文还没播完 | 保留原问题，仅完整回执的文字作为已听内容；新轮不能借旧权限 | automated |
 | VOI-08 / macOS | steer 通知早于 ACK；拒绝、超时、旧通知迟到 | 交接一次，失败回到新轮；旧屏障不会吞掉新轮，也不漏出失败输出 | automated |
@@ -50,7 +50,7 @@
 | ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
 | --- | --- | --- | --- |
 | NET-01 / macOS | 正确配对、错误凭据、未批准设备命令和重复连接 | 只有认证设备可接收控制；新连接不能抢占另一有效会话 | automated |
-| NET-02 / protocol | PCM 内容被篡改、错方向；最终 PCM 遇满队列 | 认证拒绝篡改；最终帧和 Finish 一起获得容量，不产生半个结束 | automated |
+| NET-02 / protocol | PCM 内容被篡改、错方向，播放中网络抖动或最终 PCM 遇满队列 | 认证拒绝篡改。硬件就绪后独立 TCP 最多提前发送 12 帧，期间能停止。最终帧和 Finish 一起获得容量，不产生半个结束 | automated |
 | NET-03 / protocol | 网络停止读，控制台点停止，新轮继续入队 | 写队列按帧和字节有界；fence 不等 socket，写超时独立通知 | automated |
 | NET-04 / macOS | 一个连接退出、另一个仍在；最后连接消失 | 活动状态和任务 claim 只清理对应连接；最终断线无残留会话 | automated |
 | NET-05 / macOS | USB JPEG 包断裂、坏 CRC、超长长度、包内混入重启与 underrun | 重同步并保留崩溃/欠载事实，坏长度不分配大内存 | automated |
@@ -211,7 +211,7 @@
 
 | ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
 | --- | --- | --- | --- |
-| BOT-113 / firmware/protocol | 播报中用户插话，旧播放完成迟到；打断后停止；缓存溢出或 VAD 起始块不足一帧；AEC 衰减语音夹短辅音、低能量回声与分散噪声；授权到达前已经开口，或参考信号中断后只剩尾音；参考信号已有但未稳定 300 ms 时提前插话；中途参考削波/断流；已知丢前缀后立即换 token/重置 AFE 自动重试，同一句话仍在继续 | 预授权下一轮 token，保持开头与时序；停止不重放；已知截断输入不可作为完整问题；已有未来授权且参考新鲜时先保留起音，稳定后才确认打断；削波或断流使不完整输入失效；拒绝同一句话尾巴跨重试进入 ASR，只有新鲜原始能量与 VAD 同时安静满 300 ms 后接受新起音 | automated |
+| BOT-113 / firmware/protocol | 播报中敲键盘、回声、短片段、用户说等一下（28 帧和短句尾音转静），送检超时或断开，旧播放完成迟到；打断后停止；缓存溢出或 VAD 起始块不足一帧；AEC 衰减语音夹短辅音、低能量回声与分散噪声；授权到达前已经开口，或参考信号中断后只剩尾音；参考信号已有但未稳定 300 ms 时提前插话；中途参考削波/断流；已知丢前缀后立即换 token/重置 AFE 自动重试，同一句话仍在继续 | Mac 识别出人声和有效话语且确认匹配当前播报才能打断，过期或无结果继续播放。预授权下一轮 token，保持开头与时序；停止不重放；已知截断输入不可作为完整问题；已有未来授权且参考新鲜时先保留起音，稳定后才确认打断；削波或断流使不完整输入失效；拒绝同一句话尾巴跨重试进入 ASR，只有新鲜原始能量与 VAD 同时安静满 300 ms 后接受新起音 | automated |
 | BOT-115 / firmware/protocol | 播报被打断或失败，起音不完整立即准备重试；硬件结束回执与重试先后交错，旧 DONE 迟到、取消发送失败 | 非正常播放结束保留取消旧轮的义务；同一控制通道先取消旧回答再打开新输入，不能因 followup_armed 跳过而进入 session_busy | automated |
 
 ## 实板验收证据检查
@@ -260,7 +260,7 @@
 
 | ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
 | --- | --- | --- | --- |
-| BOT-121 / macOS/protocol | 准备播放、发送中或最后一帧入队后PCM连接断开；重复ready；终结回执、Stop和新追问；正常播完后关闭旧连接 | 未写完结束标记的断流及时发送一次原token/stream取消，重复ready不能重启；已写完E后的正常关闭等待硬件回执；取消后新输入获得新通道，旧消息不影响新轮 | automated |
+| BOT-121 / firmware/macOS/protocol | 远端首帧延迟 2.37 秒；准备播放、发送中或最后一帧入队后 PCM 连接断开；重复 ready、Stop 和新追问 | 远端开播前最多等 3 秒，已开播或本地播放仍为 2 秒，停止优先；断流只通知一次，写完 E 后等待硬件回执，旧消息不影响新轮 | automated |
 
 ## 离线回归（夹具驱动，无真实大模型）
 
@@ -278,6 +278,20 @@
 | BOT-131 / macOS/offline-regression | 设备端夹具对话：sim-bot 主机设备经 TLS 网关提问，回答来自聊天夹具 | 设备收到夹具回答并显示；与真实固件运行时同一协议 | automated |
 | BOT-132 / macOS/offline-regression | 夹具格式与 Lean 对应：夹具文件格式校验；拆句器与 Lean 模型对应用例 | 全部夹具通过 deny_unknown_fields 校验且 id 唯一；真实拆句器满足 Lean 例子 | automated |
 
+## 前台响应与多任务
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-133 / macOS | 两个任务各自只播了摘要，拒绝 A，B 或其他成员的结果仍可继续听 | 只结算当前确认过的交付版本，拒绝迟到或越权操作 | automated |
+| BOT-134 / macOS | 任务库锁住时提交新问题或确认播完，展开结果时语音合成挂起，随即按停 | 末段回执写入中可开始追问收音，拒绝重复回执，及时响应按停，撤销后不播放旧结果 | automated |
+| BOT-135 / macOS | 两个持久任务同时运行，前台打断后再问，单独取消第一件 | 第二件持续执行并存入收件箱，后台不能占满 OpenCode 前台容量 | automated |
+
+## 家庭对话与人格
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| BOT-136 / macOS | 关归档后在同一次唤醒中改口、接续小呆自己的话，再结束并重新唤醒 | 只带入本次有回执的片段，旧作用域、失效来源和未送达的内容不得补入。首句不规定字数或玩笑次数。空闲预热不挡新请求，也不能覆盖当前对话。文字转述不算亲耳听见。 | automated |
+
 ## 精确执行映射
 
 以下名称必须实际执行成功；用例被删除、改名、跳过或零匹配都会阻止自动场景通过。TLA 模型是额外证据，不能代替实现回归。
@@ -291,11 +305,11 @@
 - **FWS-01**：`firmware:fw-scenario/answer-then-listen`；`firmware:fw-scenario/expect-mismatch-fails`
 - **FWS-02**：`firmware:fw-scenario/stop`
 - **FWS-03**：`firmware:fw-scenario/rewake-while-thinking`
-- **VOI-01**：`server:brain::media::tests::a_pause_before_the_last_frame_keeps_the_full_resumed_utterance`；`server:brain::media::tests::resumed_pcm_retires_the_exact_pause_candidate`；`tla:protocol/UtteranceCommit`
+- **VOI-01**：`server:brain::media::tests::a_pause_before_the_last_frame_keeps_the_full_resumed_utterance`；`server:brain::media::tests::resumed_pcm_retires_the_exact_pause_candidate`；`server:brain::gateway::tests::missing_frame_320_times_out_then_next_turn_accepts_a_late_tail`；`firmware:brain_link/test_turn_handoff`；`tla:protocol/UtteranceCommit`
 - **VOI-02**：`server:brain::gateway::tests::ordered_wss_commit_requires_exact_declared_frames`；`server:brain::gateway::tests::a_pending_commit_cannot_be_replaced_and_disconnect_settles_it`；`tla:macos/DeferredGateway`
 - **VOI-03**：`server:brain::gateway::tests::consecutive_empty_input_ends_after_one_retry_but_other_failures_reset_it`；`server:brain::orchestration::tests::punctuation_only_asr_is_not_a_user_utterance`；`firmware:bot_audio/test_followup_vad`
 - **VOI-04**：`server:brain::worker::tests::a_busy_speaker_lane_leaves_foreground_asr_available`；`server:brain::worker::tests::background_tts_yields_an_occupied_lane_without_queueing`；`tla:macos/ReplyTiming`
-- **VOI-05**：`server:brain::gateway::tests::slow_ack_respects_wake_and_recent_speech`；`tla:macos/ReplyTiming`
+- **VOI-05**：`server:brain::gateway::tests::slow_ack_respects_wake_and_recent_speech`；`server:brain::acks::tests::neutral_lines_do_not_exhaust_the_no_repeat_window`；`server:brain::acks::tests::signoff_or_unbounded_audio_never_occupies_the_speaker`；`server:brain::plain_audio::tests::voice_socket_sends_small_writes_without_nagle`；`server:brain::acks::tests::short_wait_lines_leave_room_for_the_first_answer`；`server:brain::fast_core::tests::spoken_opening_reaches_fresh_and_continuing_turns`；`server:brain::fast_core::tests::routes_mirror_the_enabled_harness_routes_and_network_choice`；`server:brain::worker::tests::cold_turn_reuses_idle_models_without_waiting`；`python:test_worker_contracts.WorkerContracts.test_preload_asr_has_no_audio_input`；`tla:macos/ReplyTiming`
 - **VOI-06**：`server:brain::fast_core::tests::fake_device_hears_a_six_sentence_story_with_dialogue_without_gaps`；`server:brain::fast_core::tests::over_capacity_reply_keeps_a_contiguous_prefix_and_discloses_the_tail`；`tla:macos/SemanticBuffers`
 - **VOI-07**：`server:brain::orchestration::tests::supplement_uses_the_previous_question_and_only_receipted_words`；`server:brain::gateway::tests::runtime_leases_advance_without_reopening_the_conversation`；`tla:protocol/Supplement`
 - **VOI-08**：`core:steer_notification_is_buffered_before_ack`；`core:steer_rejected_after_early_output_does_not_leak_into_the_fresh_turn`；`core:an_older_steer_notification_cannot_clear_the_newer_pending`；`tla:macos/SteerHandoff`
@@ -310,7 +324,7 @@
 - **ENG-05**：`server:brain::fast_core::tests::tool_tasks_private_scope_and_pending_inputs_stay_on_opencode`；`core:fresh_question_cannot_steer_a_previous_speakers_turn`
 - **ENG-06**：`core:one_thread_keeps_context_across_turns_and_interrupts`；`core:a_known_thread_gets_the_delta_and_a_new_thread_the_full_context`；`core:reset_thread_starts_a_new_conversation_thread`
 - **NET-01**：`server:brain::gateway::tests::authenticated_tls_session_opens_and_unauthorized_upgrade_fails`；`server:lan::cmd::tests::unapproved_device_never_receives_commands`；`server:lan::tests::duplicate_connection_cannot_replace_live_session`
-- **NET-02**：`server:brain::plain_audio::tests::local_tcp_transports_plain_pcm_and_rejects_tampering`；`server:brain::plain_audio::tests::full_output_queue_keeps_the_final_frame_and_end_together`
+- **NET-02**：`server:brain::plain_audio::tests::local_tcp_transports_plain_pcm_and_rejects_tampering`；`server:brain::plain_audio::tests::full_output_queue_keeps_the_final_frame_and_end_together`；`server:brain::gateway::tests::pcm_lead_is_bounded_to_one_hardware_queue_after_ready`；`tla:protocol/PlaybackDisconnect`
 - **NET-03**：`server:brain::gateway::io::tests::blocked_socket_does_not_block_fence_or_queue_admission`；`server:brain::gateway::io::tests::network_deadline_reports_failure_outside_the_data_queue`；`server:brain::gateway::io::tests::stalled_writer_has_both_frame_and_byte_limits`；`tla:protocol/GatewayDispatch`
 - **NET-04**：`server:brain::gateway::tests::one_connection_exiting_leaves_the_other_claim`；`server:brain::gateway::tests::last_peer_drop_clears_activity_on_every_exit`；`server:brain::gateway::tests::disconnect_releases_an_offered_row`
 - **NET-05**：`server:usb_debug::tests::bad_crc_resynchronizes`；`server:usb_debug::tests::oversized_length_does_not_allocate`；`server:usb_debug::tests::underrun_is_seen_even_inside_corrupted_jpeg_and_split_reads`；`server:usb_debug::tests::interrupted_packet_recovers_on_reboot`
@@ -397,7 +411,7 @@
 - **BOT-07**：`firmware:bot_runtime/test_runtime_near_face`；`server:brain::gateway::tests::simulator::host_bot_requires_fresh_wake_after_reply`；`tla:protocol/TurnPlayback`
 - **BOT-08**：`firmware:bot_audio/test_followup_vad`；`firmware:bot_runtime/test_board_config`；`tla:firmware/ListeningGate`
 - **BOT-09**：`firmware:bot_runtime/test_runtime_near_face`；`python:test_board_probe.BoardProbeTests.test_old_events_and_partial_lines_cannot_pass_new_case`；`python:test_board_probe.BoardProbeTests.test_only_receipt_metadata_is_retained`；`python:test_board_probe.BoardProbeTests.test_recovery_does_not_hide_empty_turn_or_failed_playback`；`python:test_board_probe.BoardProbeTests.test_transient_idle_is_not_farewell_completion`；`server:brain::flow::tests::finished_chat_is_a_signoff_but_questions_and_negation_are_not`；`tla:protocol/TurnPlayback`；`tla:firmware/ListeningGate`；`tla:macos/ConversationClose`
-- **BOT-113**：`firmware:bot_audio/test_barge_gate`；`firmware:bot_audio/test_start_buffer`；`firmware:bot_runtime/test_runtime_near_face`；`tla:protocol/InterruptCapture`
+- **BOT-113**：`firmware:brain_link/test_turn_handoff`；`server:brain::gateway::tests::playback_disconnect::confirmed_speech_over_wss_does_not_cancel_or_consume_playback`；`server:brain::gateway::interruption::tests::speech_probe_rejects_keys_echo_and_incomplete_input`；`server:brain::gateway::interruption::tests::confirmation_only_for_current_hardware_playback`；`server:brain::gateway::interruption::tests::local_vad_detects_a_spoken_interruption`；`firmware:bot_audio/test_barge_gate`；`firmware:bot_audio/test_start_buffer`；`firmware:bot_runtime/test_runtime_near_face`；`tla:protocol/InterruptCapture`
 - **BOT-114**：`python:test_device_log_check.DeviceLogCheckTests.test_real_crash_stack_cannot_pass_even_with_aec_running`；`python:test_device_log_check.DeviceLogCheckTests.test_requires_both_progress_lanes_and_sufficient_observation`；`python:test_device_log_check.DeviceLogCheckTests.test_rejects_observed_fd_constant_output_counterexample`
 - **BOT-115**：`firmware:brain_link/test_turn_handoff`；`tla:protocol/PlaybackRetry`
 - **BOT-116**：`python:test_interrupt_probe.InterruptProbeTests.test_old_completion_cannot_pass_interruption`；`python:test_interrupt_probe.InterruptProbeTests.test_false_barge_remains_failure_after_recovery`；`python:test_interrupt_probe.InterruptProbeTests.test_no_response_is_failure_not_missing_latency`；`python:test_interrupt_probe.InterruptProbeTests.test_device_clock_is_not_subtracted_from_host_clock`；`python:test_interrupt_probe.InterruptProbeTests.test_rejects_silent_or_truncated_chinese_stimulus`；`python:test_interrupt_probe.InterruptProbeTests.test_voice_selects_explicit_chinese_locale`；`python:test_interrupt_probe.InterruptProbeTests.test_follows_rotated_server_log_without_accepting_old_history`；`python:test_interrupt_probe.InterruptProbeTests.test_delayed_old_asr_cannot_become_new_input`；`python:test_interrupt_probe.InterruptProbeTests.test_asr_during_player_trailing_silence_is_not_lost`；`python:test_wake_probe.WakeProbeTests.test_keyword_and_runtime_are_both_required`；`python:test_wake_probe.WakeProbeTests.test_manual_wake_never_counts_as_voice_success`；`python:test_wake_probe.WakeProbeTests.test_missing_passive_state_is_not_run`；`python:test_wake_probe.WakeProbeTests.test_negative_requires_inference_and_no_activation`；`python:test_interrupt_probe.InterruptProbeTests.test_touch_during_trial_cannot_pass_automatic_response`；`python:test_interrupt_probe.InterruptProbeTests.test_completed_model_without_finished_audio_or_followup_is_not_success`；`python:test_interrupt_probe.InterruptProbeTests.test_ack_finish_and_old_listening_cannot_complete_later_answer`；`python:test_interrupt_probe.InterruptProbeTests.test_initial_activation_requires_both_transport_and_microphone`
@@ -406,7 +420,7 @@
 - **BOT-119**：`core:native_search_commits_luna_before_text_and_preserves_evidence`；`core:tools::tests::tool_reply_is_single_use_and_cancellation_cannot_report_success`；`core:splitter::link_tests::links_split_across_every_delta_never_speak_or_break_the_url`；`server:brain::luna_tools::tests::tool_effect_is_not_replayed_through_fallback_after_luna_fails`；`server:brain::luna_tools::tests::native_tool_receipts_are_retained_across_successive_turns`；`tla:macos/SemanticBuffers`；`tla:macos/CapabilityExecution`
 - **LUNA-01**：运行 ./tools/sim-bot intents；逐轮审阅 tests/regression/luna/dialogue.json 的 review；文字测试不等于声学验收
 - **BOT-120**：`server:brain::gateway::tests::empty_audio_is_silent_with_one_retry_and_fresh_activation_resets_it`；`server:brain::voice_lines::tests::failures_map_to_in_character_lines_or_stay_captions`；`server:brain::gateway::segments::tests::a_failed_turn_becomes_one_spoken_in_character_segment`；`tla:macos/SilentInputRetry`
-- **BOT-121**：`server:brain::gateway::tests::playback_disconnect::pcm_closed_after_written_end_waits_for_hardware_receipt`；`server:brain::gateway::tests::playback_disconnect::closed_pcm_before_ready_or_during_send_is_fenced_and_next_turn_recovers`；`server:brain::gateway::tests::playback_disconnect::normal_pcm_completion_keeps_receipt_order_and_allows_next_turn`；`server:brain::plain_audio::tests::queued_final_pair_does_not_claim_end_written_when_socket_fails`；`tla:protocol/PlaybackDisconnect`
+- **BOT-121**：`firmware:bot_audio/test_playback_wait`；`server:brain::gateway::tests::playback_disconnect::pcm_closed_after_written_end_waits_for_hardware_receipt`；`server:brain::gateway::tests::playback_disconnect::closed_pcm_before_ready_or_during_send_is_fenced_and_next_turn_recovers`；`server:brain::gateway::tests::playback_disconnect::normal_pcm_completion_keeps_receipt_order_and_allows_next_turn`；`server:brain::plain_audio::tests::queued_final_pair_does_not_claim_end_written_when_socket_fails`；`tla:protocol/PlaybackDisconnect`；`tla:firmware/PlaybackWait`
 - **BOT-122**：`server:brain::offline_e2e_tests::chat_turn_streams_the_fixture_reply_through_the_brain_host`；`server:brain::offline_e2e_tests::previous_turns_reach_the_next_prompt`
 - **BOT-123**：`server:brain::offline_e2e_tests::tool_words_pre_route_the_turn_to_the_opencode_harness`；`server:brain::offline_e2e_tests::the_cores_handoff_mark_escalates_to_opencode`
 - **BOT-124**：`server:brain::offline_e2e_tests::opencode_quota_failure_falls_back_to_the_next_route_on_a_fork`
@@ -418,3 +432,7 @@
 - **BOT-130**：`server:brain::offline_e2e_tests::luna_turn_streams_and_calls_the_host_tool_through_the_fake_app_server`；`server:brain::offline_e2e_tests::luna_failure_hands_the_turn_to_opencode`；`server:brain::gateway::tests::simulator::fixture_scenarios::luna_sleep_fixture_puts_the_device_to_sleep`
 - **BOT-131**：`server:brain::gateway::tests::simulator::fixture_scenarios::device_turn_is_answered_from_the_chat_fixture`
 - **BOT-132**：`server:testkit::tests::every_committed_fixture_is_valid_and_ids_are_unique`；`core:forced_break_prefers_the_last_soft_break`；`core:trailing_hard_stop_waits_for_a_possible_closer`
+- **BOT-133**：`server:brain::tasks::tests::responsive_summary_is_scoped_and_revision_checked`；`server:brain::gateway::tests::responsive_decline_only_settles_the_heard_summary`；`server:brain::task_delivery::tests::responsive_only_explicit_summary_replies`；`tla:macos/ResponsiveDelivery`
+- **BOT-134**：`server:brain::gateway::tests::responsive_stop_during_locked_delivery`；`server:brain::gateway::tests::responsive_stop_during_expansion`；`server:brain::gateway::tests::responsive_stop_during_segment_commit`；`tla:macos/ResponsiveDelivery`
+- **BOT-135**：`server:brain::gateway::tests::simulator::responsive_two_jobs`；`server:harness::tests::responsive_foreground_slot`；`tla:macos/ResponsiveDelivery`
+- **BOT-136**：`server:brain::gateway::tests::simulator::dialogue::live_context_survives_followup_but_not_close`；`server:brain::live_dialogue::tests::confirmed_prefix_only_and_scope_boundaries`；`server:brain::live_dialogue::tests::bounded_newest_contiguous_dialogue`；`server:brain::fast_core::tests::spoken_opening_reaches_fresh_and_continuing_turns`；`server:brain::persona::tests::compiled_in_prompts_are_the_reviewed_tone_version`；`server:brain::fast_core::tests::live_receipts_are_incremental_only_on_the_same_thread`；`server:brain::gateway::tests::simulator::dialogue::receipt_ignores_progress_tasks_stale_tokens_and_captions_on_audio_path`；`core:idle_primer_never_blocks_or_overwrites_the_next_user`；`core:idle_primer_is_reused_only_when_ready_and_successful`；`server:brain::persona::input_tests::successful_asr_means_heard_but_text_and_failed_asr_do_not`；`server:brain::luna_tools::tests::native_tool_receipts_are_retained_across_successive_turns`；`tla:macos/LiveDialogue`

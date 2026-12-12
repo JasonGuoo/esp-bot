@@ -46,17 +46,21 @@ pub fn on_committed_turn(user_text: &str, kind: &str) -> TurnDelivery {
     }
 }
 
+// Only a self-contained reply may settle or expand a heard summary. A
+// substring like “不要” in a new question is not consent to discard it.
+fn short_reply(text: &str) -> &str {
+    text.trim().trim_end_matches(['。', '！', '!', '.', '，', ',']).trim_end()
+}
+
 pub fn asks_to_expand(text: &str) -> bool {
-    let text = text.trim();
-    // "不要听完整的" contains the yes phrase and is still a refusal.
-    if declines_expansion(text) { return false; }
-    text.contains("展开") || text.contains("全部告诉") || text.contains("完整的") || text.contains("听完整")
-        || text == "好" || text == "好的" || text == "要"
+    matches!(short_reply(text), "好" | "好的" | "好啊" | "好呀" | "要" | "要听" | "想听"
+        | "展开" | "展开说" | "展开讲" | "展开说说" | "展开讲讲" | "展开完整的"
+        | "全部告诉我" | "完整的" | "听完整的" | "要听完整的" | "我想听完整的")
 }
 
 pub fn declines_expansion(text: &str) -> bool {
-    let text = text.trim();
-    text.contains("不用") || text.contains("不要") || text.contains("算了") || text.contains("不听") || text == "否"
+    matches!(short_reply(text), "不用" | "不用了" | "不用啦" | "不要" | "不要了" | "算了"
+        | "不听" | "不听了" | "否" | "不用展开" | "不要展开" | "不要听完整的" | "不用听完整的")
 }
 
 pub fn asks_to_be_told(text: &str) -> bool {
@@ -126,6 +130,15 @@ pub fn bound_text(text: &str, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responsive_only_explicit_summary_replies() {
+        for other in ["不要糖", "不用电的玩具有什么？", "讲个完整的故事", "要不要听完整的？", "展开地图"] {
+            assert!(!declines_expansion(other) && !asks_to_expand(other), "{other}");
+        }
+        assert!(asks_to_expand(" 好呀！ "));
+        assert!(declines_expansion("不用了。"));
+    }
 
     #[test]
     fn a_new_question_defers_a_result_and_still_asks_for_missing_input() {

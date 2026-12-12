@@ -17,6 +17,19 @@ an authorized candidate before settling, requires settling before adoption,
 and invalidates the candidate on reference loss. C regressions cover clipping,
 read stalls, stale reference, playback stop and exact freshness boundaries.
 
+`LocalOnly.cfg` reproduces adoption from local evidence alone and must
+violate OnlyConfirmedSpeech. The corrected model requires Mac confirmation
+for the matching offer. The implementation also tests keyboard pulses, empty
+or partial text, known playback echo, stale responses and a real TLS round trip
+with a stub transcript. Confirmation does not cancel playback on the server.
+The offer abstracts an intact VAD span as LongSpan, StrongThenQuiet or
+TooShort. QuietCanCheck and TooShortCannotCheck check the transition into
+Mac verification. C tests exercise the actual 28-frame boundary, minimum
+sample count, onset changes, reference loss and expiry.
+Send can succeed, expire or find the sender busy. NoRequeue prevents a
+second send for the same offer. The transport C regression covers 149999
+and 150000 microseconds, disconnect and cancellation before the write.
+
 This finite model does not validate acoustic echo cancellation or speaker
 separation. Those require the physical reference, double-talk, quiet playback
 and full-ASR-prefix checks on the S31.

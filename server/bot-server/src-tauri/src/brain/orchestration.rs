@@ -116,7 +116,7 @@ impl Brain {
                     response_schema:Some(response_schema),clarify_on_device:false,context_revision:Some(revision)};
                 let mut cancellation = context.cancelled.clone();
                 let reply = tokio::select! {
-                    reply=brain.harness.run(request)=>reply?,
+                    reply=brain.harness.run_background(request)=>reply?,
                     _=cancellation.changed()=>{let _=brain.harness.cancel(&context.task.task_id).await;return Err("cancelled".into());}
                 };
                 context.check_cancelled()?;
@@ -180,6 +180,9 @@ impl Brain {
         if let Some(context)=&work.context {
             if let Ok(mut current)=context.lock() {
                 current.source=journal.conversation_turn_id.clone();
+                current.activation=input.conversation_id.clone();
+                current.day=journal.daily_conversation_id.clone();
+                current.policy=journal.policy_revision;
                 current.question=transcript.chars().take(500).collect();
             }
         }
@@ -239,7 +242,8 @@ impl Brain {
         let live_previous=work.supplement.as_ref().and_then(|s|s.live.as_ref())
             .and_then(|c|c.lock().ok().map(|c|c.clone())).filter(|c|!c.source.is_empty());
         let live_previous=match live_previous {
-            Some(c) if self.tasks.source_current(&c.source)? => Some(c),
+            Some(c) if c.activation==input.conversation_id && c.day==journal.daily_conversation_id
+                && c.policy==journal.policy_revision && self.tasks.source_current(&c.source)? => Some(c),
             _ => None,
         };
         let supplement_note = work.supplement.as_ref().map(|supplement|
@@ -305,13 +309,32 @@ impl Brain {
                 let local=chrono::DateTime::from_timestamp_millis(crate::time::now_ms() as i64).unwrap_or_default().with_timezone(&zone);
                 let now=local.format("%Y-%m-%d %H:%M %A").to_string();
                 let evening={use chrono::Timelike; let hour=local.hour(); !(6..21).contains(&hour)};
-                let mut core_context=self.fast.context(&now,&format!("{}\n{}",legacy.text,family),&bounded_recent,self.config.brain_core.memory_context_chars);
+                // Only the current peer's live chat receives this working context.
+                // It is not part of the archive, task input, or the OpenCode prompt.
+                let delivered=work.dialogue.snapshot(&input.conversation_id,&journal.daily_conversation_id,
+                    journal.policy_revision,|id|self.tasks.source_current(id))?;
+                if work.context.is_some() {
+                    // Do not treat text generated but never delivered as shared dialogue.
+                    bounded_recent.retain(|row|!row["conversation_turn_id"].as_str().is_some_and(|id|
+                        id==journal.conversation_turn_id || delivered.iter().any(|(seen,_)|seen==id)));
+                    for row in &mut bounded_recent {
+                        if let Some(item)=row.as_object_mut(){item.remove("assistant_generated");}
+                    }
+                    self.emit("turn.live_context",Some(&input.turn_id),json!({"context_turns":delivered.len()}));
+                    source_refs.extend(delivered.iter().map(|(id,_)|id.clone()));
+                    source_refs.sort(); source_refs.dedup();
+                    if source_refs.len()>2048{return Err("presentation_source_limit".into());}
+                }
+                let mut core_context=self.fast.context(&now,&format!("{}\n{}",legacy.text,family),&bounded_recent,self.config.brain_core.memory_context_chars,&delivered);
                 for note in std::iter::once(input_evidence).chain(supplement_note.as_deref()).chain(flow_note) {for text in [&mut core_context.full,&mut core_context.delta]{text.push('\n');text.push_str(note);}}
                 let (context,delta)=(core_context.full.clone(),(core_context.delta!=core_context.full).then(||core_context.delta.clone()));
                 let plan_context=PlanContext { household_id:journal.household_id.clone(), daily_conversation_id:journal.daily_conversation_id.clone(),
                     conversation_turn_id:journal.conversation_turn_id.clone(), task_id:None };
                 let mut speech=fast_core::LiveSpeech::new(work.output, plan_context, &source_refs, work.supplement.take().and_then(|s|s.reservation));
-                speech.acknowledge=work.acknowledge;
+                if work.device_id.is_some() && !(source.allow_cloud && journal.retained) {
+                    speech.activation_scope=Some((journal.policy_revision,input.conversation_id.clone()));
+                }
+                speech.ack_deadline=work.ack_deadline;
                 speech.evening=evening;
                 speech.supplement=supplement_note.is_some();
                 speech.origin=started;

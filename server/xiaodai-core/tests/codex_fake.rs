@@ -33,6 +33,7 @@ struct FakeLog {
     steer_kind: AtomicUsize,
     /// Released by a test after it has observed the notification consumer buffering early events.
     release_ack: Notify,
+    slow_started: Notify,
 }
 
 #[derive(Clone, Copy)]
@@ -320,6 +321,7 @@ async fn fake_server(io: tokio::io::DuplexStream, opts: FakeOpts, log: Arc<FakeL
                             out.send(done("completed")).ok();
                         }
                         "slow" => {
+                            log2.slow_started.notify_one();
                             for _ in 0..300 {
                                 if ints.lock().unwrap().contains(&turn) { out.send(done("interrupted")).ok(); return; }
                                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -360,7 +362,9 @@ async fn fake_server(io: tokio::io::DuplexStream, opts: FakeOpts, log: Arc<FakeL
                         }
                         "fail" => {
                             out.send(note("error", json!({ "error": { "message": "usage limit reached" }, "willRetry": false }))).ok();
-                            out.send(note("turn/completed", json!({ "turn": { "id": turn, "status": "failed", "items": [], "error": { "message": "usage limit reached" } } }))).ok();
+                            let mut failed = done("failed");
+                            failed["params"]["turn"]["error"] = json!({"message":"usage limit reached"});
+                            out.send(failed).ok();
                         }
                         _ => {
                             // priming turn ("你好") and anything else: quick answer.
@@ -1185,6 +1189,54 @@ async fn caller_context_messages_prefix_the_codex_turn_text() {
     collect(&c, "stream").await;
     let inputs = log.turn_inputs.lock().unwrap().clone();
     assert_eq!(inputs.last().unwrap()["input"][0]["text"], "stream");
+}
+
+#[tokio::test]
+async fn idle_primer_never_blocks_or_overwrites_the_next_user() {
+    let (c, log) = core(EngineMode::CodexOnly, OK, None, 1000);
+    c.warmup_codex().await;
+    let codex = c.codex();
+    assert!(!codex.retire_idle_thread(), "no user conversation yet");
+    collect(&c, "我叫小王").await;
+    log.luna.store(2, Ordering::SeqCst);
+    assert!(codex.retire_idle_thread());
+    tokio::time::timeout(Duration::from_secs(2), log.slow_started.notified()).await.unwrap();
+    log.luna.store(0, Ordering::SeqCst);
+    assert!(!codex.retire_idle_thread(), "already preparing a replacement");
+    let next = tokio::time::timeout(Duration::from_secs(1), collect(&c, "我叫什么？")).await
+        .expect("the three second primer occupied the foreground");
+    assert_eq!(sentences(&next).join(""), "我不知道。");
+    let fresh = codex.thread_id().unwrap();
+    assert!(wait_for(|| log.order.lock().unwrap().iter().any(|e| e.ends_with(":interrupted")), 1500).await);
+    assert_eq!(codex.thread_id(), Some(fresh));
+
+    log.luna.store(2, Ordering::SeqCst);
+    assert!(codex.retire_idle_thread());
+    tokio::time::timeout(Duration::from_secs(2), log.slow_started.notified()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), c.shutdown()).await.unwrap();
+    assert!(codex.is_shut_down() && codex.thread_id().is_none());
+}
+
+#[tokio::test]
+async fn idle_primer_is_reused_only_when_ready_and_successful() {
+    let (c, log) = core(EngineMode::CodexOnly, OK, None, 1000);
+    c.warmup_codex().await;
+    collect(&c, "我叫小王").await;
+    let codex = c.codex();
+    let old = codex.thread_id();
+    assert!(codex.retire_idle_thread());
+    assert!(wait_for(|| codex.thread_id().is_some(), 1500).await);
+    let warm = codex.thread_id();
+    assert_ne!(old, warm);
+    assert_eq!(sentences(&collect(&c, "我叫什么？").await).join(""), "我不知道。");
+    assert_eq!(warm, codex.thread_id());
+    log.luna.store(1, Ordering::SeqCst);
+    assert!(codex.retire_idle_thread());
+    assert!(wait_for(|| log.order.lock().unwrap().iter().any(|s| s.ends_with(":failed")),1500).await);
+    assert!(codex.thread_id().is_none());
+    log.luna.store(0, Ordering::SeqCst);
+    assert_eq!(sentences(&collect(&c, "我叫什么？").await).join(""), "我不知道。");
+    assert_ne!(warm, codex.thread_id());
 }
 
 #[tokio::test]

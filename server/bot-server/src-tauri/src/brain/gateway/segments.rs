@@ -3,6 +3,27 @@ use super::*;
 use std::time::Duration;
 use crate::brain::{orchestration::PreparedSegment,presentation::{PresentationPlan,OutputLease,PlaybackPurpose}};
 
+/// Only immutable receipt data crosses the blocking boundary. The connection
+/// keeps the segment in flight until its own lease gets the commit result.
+pub(super) struct SegmentReport {
+    receipt: crate::brain::presentation::PlaybackReceipt,
+    detail: Value,
+    turn_id: String,
+}
+
+impl SegmentReport {
+    pub fn commit(self, brain: &Brain) -> Result<(), String> {
+        let key = self.receipt.receipt_id.clone();
+        let failed = self.receipt.state == "failed";
+        if !brain.tasks.record_segment_receipt(self.receipt)? {
+            return Err("presentation_lease_revoked".into());
+        }
+        let _ = brain.memory.journal_receipt(&self.turn_id, "presentation", self.detail, &key);
+        if failed { return Err("presentation_segment_failed".into()); }
+        Ok(())
+    }
+}
+
 pub(super) struct Delivery {
     pub plan:PresentationPlan,pub token:RuntimeToken,pub turn_id:String,pub activation_id:String,
     pub lease_id:String,pub playback_id:String,pub index:u32,pub current_seq:u64,pub total_sent:u32,
@@ -17,9 +38,11 @@ pub(super) struct Delivery {
     pub(super) current_spoken:Option<String>,
     /// When the current segment was handed to the device, and how long it may
     /// play before a missing receipt releases the foreground.
+    pub report_pending:bool,
+    pub accepting_followup:bool,
     pub report_since:Option<Instant>,
     pub report_budget:Duration,
-    receipt_sequence:u64,current_rendered:Option<String>,current_visual_unavailable:bool,
+    receipt_sequence:u64,pub(super) current_rendered:Option<String>,current_visual_unavailable:bool,
 }
 impl Delivery {
     pub fn new(brain:&Brain,device:&str,activation:&str,token:RuntimeToken,turn_id:String,plan:PresentationPlan,
@@ -31,7 +54,7 @@ impl Delivery {
             expires_at_ms:crate::time::now_ms() as i64+120_000,revoked:false})?;
         let playback_id=brain.tasks.begin_playback(&plan,&lease_id)?;
         Ok(Self{plan,token,turn_id,activation_id:activation.into(),lease_id,playback_id,index,current_seq:0,total_sent:0,pending:segments.into(),current:None,
-            tasks:tasks.into(),audio_requested:audio,started:Instant::now(),last_progress:Instant::now(),preparing_task:false,request_id:String::new(),progress_seq:1000,progress_only:false,live_content:false,foreground_task:None,report_since:None,report_budget:segment_report_budget(0,0),receipt_sequence:0,current_spoken:None,current_rendered:None,current_visual_unavailable:false})
+            tasks:tasks.into(),audio_requested:audio,started:Instant::now(),last_progress:Instant::now(),preparing_task:false,request_id:String::new(),progress_seq:1000,progress_only:false,live_content:false,foreground_task:None,report_pending:false,accepting_followup:false,report_since:None,report_budget:segment_report_budget(0,0),receipt_sequence:0,current_spoken:None,current_rendered:None,current_visual_unavailable:false})
     }
     pub fn next(&mut self,brain:&Brain)->Result<Option<(Value,Option<Playback>,DisplayResult)>,String>{
         if !brain.memory.pending_household_cleanup()?.is_empty(){return Err("source_cleanup_pending".into());}
@@ -75,7 +98,7 @@ impl Delivery {
             presentation_revision:self.plan.revision,segment_id:segment.segment_id,output_lease_id:self.lease_id.clone(),sequence:self.receipt_sequence,
             state:"prepared".into(),device_monotonic_ms:None,sample_position:None,detail:json!({"index":self.index})})?;
         if !current{return Err("presentation_lease_revoked".into());}
-        let playback=pcm.map(|pcm|Playback{turn_id:self.turn_id.clone(),stream_id,token:self.token,pcm,offset:0,sequence:0,hardware_receipts:true,
+        let playback=pcm.map(|pcm|Playback{probe_started:false,turn_id:self.turn_id.clone(),stream_id,token:self.token,pcm,offset:0,sequence:0,hardware_receipts:true,
             ready:false,sent_complete:false,hardware_started:false,transport_failed:false,created:Instant::now(),ready_at:None,ready_timeout:Duration::from_secs(if image.is_some(){30}else{5})});
         Ok(Some((json!({"v":3,"type":"event","event":"presentation.segment","runtime":self.token,"payload":payload}),playback,
             DisplayResult{token:self.token,turn_id:self.turn_id.clone(),source_turn_id:Some(self.plan.context.conversation_turn_id.clone()),output_lease_id:Some(self.lease_id.clone()),image,delivered:Instant::now()})))
@@ -87,6 +110,7 @@ impl Delivery {
         self.record_hardware(brain,if status=="rendered"{"displayed"}else{"failed"},detail)
     }
     pub fn record_hardware(&mut self,brain:&Brain,state:&str,detail:Value)->Result<(),String>{
+        if self.report_pending {return Err("presentation_receipt_stale".into());}
         let segment=self.current.clone().ok_or("presentation_not_waiting")?;
         self.receipt_sequence+=1;
         let current=brain.tasks.record_receipt(crate::brain::presentation::PlaybackReceipt{
@@ -95,23 +119,37 @@ impl Delivery {
             state:state.into(),device_monotonic_ms:detail["device_monotonic_ms"].as_u64(),sample_position:detail["sample_position"].as_u64(),detail})?;
         if !current{return Err("presentation_lease_revoked".into());}Ok(())
     }
-    pub fn report(&mut self,brain:&Brain,payload:&Value)->Result<bool,String>{
+    pub fn prepare_report(&mut self,payload:&Value)->Result<SegmentReport,String>{
+        if self.report_pending {return Err("presentation_receipt_stale".into());}
         let token=parse_runtime(payload)?;
         if token!=self.token||payload["presentation_id"]!=self.plan.presentation_id||payload["output_lease_id"]!=self.lease_id
             ||payload["presentation_index"].as_u64()!=Some(self.index as u64)||payload["seq"].as_u64()!=Some(self.current_seq)||payload["segment_id"].as_str()!=self.current.as_deref(){return Err("presentation_receipt_stale".into());}
         let status=payload["status"].as_str().filter(|s|matches!(*s,"completed"|"failed")).ok_or("presentation_receipt_status")?;
         let segment=self.current.as_ref().ok_or("presentation_not_waiting")?;
         self.receipt_sequence+=1;
-        let current=brain.tasks.record_receipt(crate::brain::presentation::PlaybackReceipt{
+        let receipt=crate::brain::presentation::PlaybackReceipt{
             receipt_id:format!("{}_{}",self.playback_id,self.current_seq),playback_id:self.playback_id.clone(),presentation_id:self.plan.presentation_id.clone(),
             presentation_revision:self.plan.revision,segment_id:segment.clone(),output_lease_id:self.lease_id.clone(),sequence:self.receipt_sequence,
-            state:status.into(),device_monotonic_ms:payload["device_monotonic_ms"].as_u64(),sample_position:payload["sample_position"].as_u64(),detail:json!({"code":payload["code"],"visual_unavailable":self.current_visual_unavailable})})?;
-        let _=brain.memory.journal_receipt(&self.turn_id,"presentation",json!({"presentation_id":self.plan.presentation_id,
-            "segment_id":segment,"status":status,"code":payload["code"],"visual_unavailable":self.current_visual_unavailable,"rendered_text":if status=="completed"{self.current_rendered.as_deref()}else{None}}),&format!("{}_{}",self.playback_id,self.current_seq));
+            state:status.into(),device_monotonic_ms:payload["device_monotonic_ms"].as_u64(),sample_position:payload["sample_position"].as_u64(),detail:json!({"code":payload["code"],"visual_unavailable":self.current_visual_unavailable})};
+        let detail=json!({"presentation_id":self.plan.presentation_id,
+            "segment_id":segment,"status":status,"code":payload["code"],"visual_unavailable":self.current_visual_unavailable,"rendered_text":if status=="completed"{self.current_rendered.as_deref()}else{None}});
+        // S31 enters WAIT_NEXT as soon as the final receipt is sent. Allow
+        // capture to overlap the commit, but keep new output receipt-gated.
+        self.accepting_followup=status=="completed" && !self.live_content && !self.progress_only
+            && self.pending.is_empty() && self.tasks.is_empty();
+        self.report_pending=true;
+        Ok(SegmentReport{receipt,detail,turn_id:self.turn_id.clone()})
+    }
+    pub fn finish_report(&mut self)->bool{
+        self.report_pending=false;
+        self.accepting_followup=false;
         self.current=None;self.current_rendered=None;self.current_spoken=None;self.report_since=None;
-        if !current{return Err("presentation_lease_revoked".into());}
-        if status=="failed" {self.pending.clear();return Err("presentation_segment_failed".into());}
-        Ok(self.pending.is_empty()&&self.tasks.is_empty())
+        self.pending.is_empty()&&self.tasks.is_empty()
+    }
+    #[cfg(test)]
+    pub fn report(&mut self,brain:&Brain,payload:&Value)->Result<bool,String>{
+        self.prepare_report(payload)?.commit(brain)?;
+        Ok(self.finish_report())
     }
     /// RA-00: a delivery that is only waiting on background tasks does not make
     /// the next foreground input session_busy. While the switch is off, any

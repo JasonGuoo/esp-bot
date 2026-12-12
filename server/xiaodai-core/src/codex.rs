@@ -780,6 +780,8 @@ struct State {
     /// The single conversation thread (None until init / after the child died).
     thread: Option<String>,
     thread_turns: u32,
+    /// Only the owner of an uncancelled primer may publish a replacement.
+    primer: Option<CancellationToken>,
     threads_started: u32,
     last_failure: Option<(Instant, String)>,
     warmup: Option<CodexWarmup>,
@@ -1124,7 +1126,7 @@ impl CodexEngine {
             match p.as_ref() {
                 Some((c, t)) if *c == ident => t.clone(),
                 _ => {
-                    let (t, _, _) = self.new_thread(&conn, &model, &effort, true).await?;
+                    let (t, _, _) = self.new_thread(&conn, &model, &effort, Some(CancellationToken::new())).await?;
                     *p = Some((ident, t.clone()));
                     t
                 }
@@ -1175,6 +1177,7 @@ impl CodexEngine {
         self.inner.closed.store(true, Ordering::SeqCst);
         *self.inner.probe.lock().await = None;
         let mut st = self.inner.state.lock().await;
+        if let Some(primer) = st.primer.take() { primer.cancel(); }
         st.conn = None;
         st.thread = None;
         st.thread_turns = 0;
@@ -1198,6 +1201,7 @@ impl CodexEngine {
             if c.is_alive() {
                 return Ok(c.clone());
             }
+            if let Some(primer) = st.primer.take() { primer.cancel(); }
             st.conn = None;
             st.thread = None;
             st.last_failure = Some((Instant::now(), "codex app-server exited".into()));
@@ -1318,7 +1322,7 @@ impl CodexEngine {
         st.model = Some(m.id.clone());
         st.effort = Some(effort.clone());
 
-        let (tid, ts, prime) = self.new_thread(&conn, &m.id, &effort, cfg.prime_threads).await?;
+        let (tid, ts, prime) = self.new_thread(&conn, &m.id, &effort, cfg.prime_threads.then(CancellationToken::new)).await?;
         w.thread_start_ms = ts;
         w.prime_turn_ms = prime;
         st.thread = Some(tid);
@@ -1348,7 +1352,7 @@ impl CodexEngine {
     }
 
     /// thread/start (+ optional priming turn). Returns (thread id, thread/start ms, prime ms).
-    async fn new_thread(&self, conn: &Arc<RpcConn>, model: &str, effort: &str, prime: bool) -> Result<(String, f64, Option<f64>), String> {
+    async fn new_thread(&self, conn: &Arc<RpcConn>, model: &str, effort: &str, prime: Option<CancellationToken>) -> Result<(String, f64, Option<f64>), String> {
         let cfg = &self.inner.cfg;
         let rt = Duration::from_millis(cfg.request_timeout_ms);
         let root = self.inner.policy.root().display().to_string();
@@ -1369,10 +1373,11 @@ impl CodexEngine {
         let tid = r["thread"]["id"].as_str().ok_or("thread/start: no thread id")?.to_owned();
         let ts = ms_since(t);
         let mut prime_ms = None;
-        if prime {
+        if let Some(cancel) = prime {
+            if cancel.is_cancelled() { return Err("priming cancelled".into()); }
             let t = Instant::now();
             let (tx, mut rx) = mpsc::unbounded_channel();
-            let act = Active::new(0, Sink::new(0,tx,CancellationToken::new()));
+            let act = Active::new(0, Sink::new(0,tx,cancel));
             let params = self.turn_params(&tid, "你好", model, effort);
             run_turn(conn.clone(), tid.clone(), params, act, Duration::from_millis(cfg.turn_timeout_ms), None, None).await;
             while let Ok((_, m)) = rx.try_recv() {
@@ -1390,23 +1395,42 @@ impl CodexEngine {
     /// app-server, a primed thread is prepared now in the background (same cost as warmup's).
     /// The probe thread is unaffected.
     pub async fn reset_thread(&self, prime: bool) {
-        let conn = {
-            let mut st = self.inner.state.lock().await;
-            st.thread = None;
-            st.thread_turns = 0;
-            st.conn.clone().filter(|c| c.is_alive())
-        };
-        let (true, Some(conn)) = (prime, conn) else { return };
+        let mut st = self.inner.state.lock().await;
+        self.reset_locked(&mut st, prime);
+    }
+
+    /// Best effort only. Session teardown must never wait for RPC or inference.
+    pub fn retire_idle_thread(&self) -> bool {
+        let Ok(mut st) = self.inner.state.try_lock() else { return false };
+        if self.is_shut_down() || self.turn_active() || st.thread_turns == 0 { return false; }
+        self.reset_locked(&mut st, self.inner.cfg.prime_threads);
+        true
+    }
+
+    fn reset_locked(&self, st: &mut State, prime: bool) {
+        if let Some(old) = st.primer.take() { old.cancel(); }
+        st.thread = None;
+        st.thread_turns = 0;
+        if !prime || self.is_shut_down() { return; }
+        let Some(conn) = st.conn.clone().filter(|c| c.is_alive()) else { return };
+        let model = st.model.clone().unwrap_or_default();
+        let effort = st.effort.clone().unwrap_or_default();
+        let cancel = CancellationToken::new();
+        st.primer = Some(cancel.clone());
         let me = self.clone();
         tokio::spawn(async move {
+            // Never hold the state mutex across a speculative turn. A real
+            // turn may take over immediately, even if the provider is stuck.
+            if cancel.is_cancelled() { return; }
+            let result = me.new_thread(&conn, &model, &effort, Some(cancel.clone())).await;
             let mut st = me.inner.state.lock().await;
-            if st.thread.is_some() {
+            if cancel.is_cancelled() || me.is_shut_down() || st.thread.is_some()
+                || !st.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn) && c.is_alive()) {
                 return;
             }
-            let (m, e) = (st.model.clone().unwrap_or_default(), st.effort.clone().unwrap_or_default());
-            if let Ok((id, _, _)) = me.new_thread(&conn, &m, &e, true).await {
+            st.primer = None;
+            if let Ok((id, _, _)) = result {
                 st.thread = Some(id);
-                st.thread_turns = 0;
                 st.threads_started += 1;
             }
         });
@@ -1416,9 +1440,10 @@ impl CodexEngine {
     async fn thread_for_turn(&self, conn: &Arc<RpcConn>) -> Result<(String, String, String, bool), String> {
         let mut st = self.inner.state.lock().await;
         let (m, e) = (st.model.clone().unwrap_or_default(), st.effort.clone().unwrap_or_default());
+        if let Some(primer) = st.primer.take() { primer.cancel(); }
         let max = self.inner.cfg.max_turns_per_thread;
         if st.thread.is_none() || (max > 0 && st.thread_turns >= max) {
-            let (id, _, _) = self.new_thread(conn, &m, &e, false).await?;
+            let (id, _, _) = self.new_thread(conn, &m, &e, None).await?;
             st.thread = Some(id);
             st.thread_turns = 0;
             st.threads_started += 1;

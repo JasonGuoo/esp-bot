@@ -19,6 +19,12 @@ async fn normal_pcm_completion_keeps_receipt_order_and_allows_next_turn() {
     closed_pcm_scenario("finished").await;
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn confirmed_speech_over_wss_does_not_cancel_or_consume_playback() {
+    closed_pcm_scenario("probe").await;
+}
+
 async fn closed_pcm_scenario(stage: &str) {
     let root=std::env::temp_dir().join(format!("xiaodai-pcm-close-{}",uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
@@ -26,6 +32,9 @@ async fn closed_pcm_scenario(stage: &str) {
     std::fs::write(&script,r#"import json,sys
 for line in sys.stdin:
     msg=json.loads(line)
+    if msg['op']=='transcribe' and len(msg['payload']['wav_base64'])>20000:
+        print(json.dumps({'id':msg['id'],'ok':True,'result':{'text':'等一下。'}}),flush=True)
+        continue
     print(json.dumps({'id':msg['id'],'ok':False,'error':{'code':'model_error','message':'injected ASR failure'}}),flush=True)
 "#).unwrap();
     for quick in [false,true] { for live in [false,true] {
@@ -55,7 +64,7 @@ for line in sys.stdin:
         assert!(stream.is_number(),"{segment}");
         if stage!="before_ready" {
             assert_eq!(send_request(&mut socket,"ready","audio.playback.ready",&json!({"runtime":token,"stream_id":stream})).await["ok"],true);
-            if matches!(stage,"sent"|"finished") {
+            if matches!(stage,"sent"|"finished"|"probe") {
                 let sent=read_until(&mut socket,Duration::from_secs(2),|m|m["event"]=="audio.complete").await;
                 assert!(sent.iter().any(|m|m["event"]=="audio.complete"),"{sent:?}");
             } else {
@@ -66,7 +75,7 @@ for line in sys.stdin:
                 assert_eq!(body[0],b'O',"the first frame actually reached the peer");
             }
         }
-        if matches!(stage,"sent"|"finished") {
+        if matches!(stage,"sent"|"finished"|"probe") {
             if stage=="sent" {
                 // Drain through E, then close before sending any hardware
                 // receipt: this ordering is legal for compatibility firmware.
@@ -81,6 +90,21 @@ for line in sys.stdin:
             }
             let started=send_request(&mut socket,"started","audio.playback.report",&json!({"runtime":token,"stream_id":stream,"status":"started","frames":5,"bytes":3200})).await;
             assert_eq!(started["ok"],true,"{started}");
+            #[cfg(target_os = "macos")]
+            if stage=="probe" {
+                // Actual authenticated WSS framing, VAD and worker IPC. Only the
+                // transcript is injected. Hardware still owns the decision.
+                let mut packet=b"XBP1".to_vec();
+                for word in [7,21,1,0,stream.as_u64().unwrap() as u32,91] {
+                    packet.extend(word.to_le_bytes());
+                }
+                packet.extend(interruption::tests::say());
+                socket.send(Message::Binary(packet)).await.unwrap();
+                let events=read_until(&mut socket,Duration::from_secs(2),|m|m["event"]=="speech.confirmed").await;
+                assert!(events.iter().any(|m|m["event"]=="speech.confirmed" && m["probe_id"]==91 &&
+                    m["runtime"]==token && m["stream_id"]==stream),"{events:?}");
+                assert!(!events.iter().any(|m|m["event"]=="audio.cancelled" || m["type"]=="error"));
+            }
             let finished=send_request(&mut socket,"finished","audio.playback.report",&json!({"runtime":token,"stream_id":stream,"status":"finished","frames":5,"bytes":3200,"sample_position":1600})).await;
             assert_eq!(finished["ok"],true,"{finished}");
             let mut report=segment["payload"].clone();report["runtime"]=token.clone();report["status"]=json!("completed");

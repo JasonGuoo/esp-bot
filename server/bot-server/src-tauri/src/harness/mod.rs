@@ -184,7 +184,7 @@ pub struct Harness {
     // One active conversation turn keeps quota use and provider failover bounded.
     turn_gate: AsyncRwLock<()>,
     conversation_gates: StdMutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
-    turn_slots: Semaphore,
+    turn_slots: TurnSlots,
     active: StdMutex<HashMap<String, Arc<ActiveTurn>>>,
     pending_permissions: StdMutex<BTreeMap<String, Value>>,
     pending_questions: StdMutex<BTreeMap<String, Value>>,
@@ -268,6 +268,49 @@ impl Drop for TurnGuard<'_> {
     }
 }
 
+/// A saturated task pool must leave one of the three OpenCode turns for
+/// interactive handoffs. Waiting jobs are bounded by TaskService admission.
+struct TurnSlots {
+    total: Semaphore,
+    background: Semaphore,
+}
+
+impl TurnSlots {
+    fn new() -> Self {
+        Self { total: Semaphore::new(3), background: Semaphore::new(2) }
+    }
+
+    async fn enter(&self, background: bool) -> Result<(tokio::sync::SemaphorePermit<'_>, Option<tokio::sync::SemaphorePermit<'_>>), String> {
+        let reserved = if background {
+            Some(self.background.acquire().await.map_err(|_| "opencode_stopped")?)
+        } else { None };
+        let total = if background {
+            self.total.acquire().await.map_err(|_| "opencode_stopped")?
+        } else {
+            self.total.try_acquire().map_err(|_| "opencode_capacity_exceeded")?
+        };
+        Ok((total, reserved))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn responsive_foreground_slot() {
+        let slots = super::TurnSlots::new();
+        let first = slots.enter(true).await.unwrap();
+        let _second = slots.enter(true).await.unwrap();
+        let queued = slots.enter(true);
+        tokio::pin!(queued);
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        let _foreground = slots.enter(false).await.unwrap();
+        assert_eq!(slots.enter(false).await.unwrap_err(), "opencode_capacity_exceeded");
+        drop(first);
+        assert!(futures_util::poll!(&mut queued).is_ready());
+        assert_eq!(slots.total.available_permits(), 1);
+    }
+}
+
 impl Harness {
     fn conversation_gate(&self, id: &str) -> Result<Arc<Mutex<()>>, String> {
         let mut gates = self.conversation_gates.lock().map_err(|_| "opencode_state: conversation gate")?;
@@ -315,7 +358,7 @@ impl Harness {
             process: Mutex::new(None), ready: AtomicBool::new(false),
             credential_envs: RwLock::new(BTreeSet::new()),
             password: RwLock::new(String::new()), version: RwLock::new(None), last_error: RwLock::new(None),
-            turn_gate: AsyncRwLock::new(()), conversation_gates: StdMutex::new(HashMap::new()), turn_slots: Semaphore::new(3), active: StdMutex::new(HashMap::new()),
+            turn_gate: AsyncRwLock::new(()), conversation_gates: StdMutex::new(HashMap::new()), turn_slots: TurnSlots::new(), active: StdMutex::new(HashMap::new()),
             pending_permissions: StdMutex::new(BTreeMap::new()),
             pending_questions: StdMutex::new(BTreeMap::new()),
             sessions: StdMutex::new(sessions), routing: StdMutex::new(routing), sink,
@@ -544,12 +587,21 @@ impl Harness {
     }
 
     pub async fn run(&self, request: TurnRequest) -> Result<HarnessReply, String> {
+        self.run_class(request, false).await
+    }
+
+    pub(crate) async fn run_background(&self, request: TurnRequest) -> Result<HarnessReply, String> {
+        self.run_class(request, true).await
+    }
+
+    async fn run_class(&self, request: TurnRequest, background: bool) -> Result<HarnessReply, String> {
         validate_turn(&request)?;
         if !self.ready.load(Ordering::Acquire) { return Err("opencode_not_started: start the harness first".into()); }
+        let slot = if background { Some(self.turn_slots.enter(true).await?) } else { None };
         let _gate = self.turn_gate.read().await;
         let conversation_gate = self.conversation_gate(&request.conversation_id)?;
         let _conversation = tokio::time::timeout(Duration::from_millis(self.config.turn_timeout_ms),conversation_gate.lock()).await.map_err(|_| "opencode_conversation_queue_timeout")?;
-        let _slot = self.turn_slots.try_acquire().map_err(|_| "opencode_capacity_exceeded")?;
+        let _slot = match slot { Some(permit) => permit, None => self.turn_slots.enter(false).await? };
         let (cancel, mut cancel_rx) = watch::channel(false);
         let active = Arc::new(ActiveTurn {
             conversation_id: request.conversation_id.clone(), session_id: StdMutex::new(None), cancel,

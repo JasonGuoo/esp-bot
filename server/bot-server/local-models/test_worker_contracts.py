@@ -23,6 +23,21 @@ def wav_bytes(frames=160, channels=1, rate=16000, width=2):
 
 
 class WorkerContracts(unittest.TestCase):
+    def test_preload_asr_has_no_audio_input(self):
+        from unittest.mock import Mock
+        from worker import Worker
+        worker = Worker.__new__(Worker)
+        worker.rma_asr = None
+        self.assertFalse(worker.dispatch("preload_asr", {})["loaded"])
+        worker.rma_asr = Mock()
+        worker.rma_asr.health.return_value = {"loaded": True}
+        with self.assertRaises(ServiceError):
+            worker.dispatch("preload_asr", {"wav_base64": "AA=="})
+        worker.rma_asr.start.assert_not_called()
+        self.assertTrue(worker.dispatch("preload_asr", {})["loaded"])
+        worker.rma_asr.start.assert_called_once()
+        worker.rma_asr.transcribe.assert_not_called()
+
     def test_complete_pcm_and_exact_duration_boundary(self):
         raw = wav_bytes(frames=16000)
         pcm, frames = pcm_from_wav(raw, maximum_seconds=1)

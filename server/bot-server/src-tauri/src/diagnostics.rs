@@ -85,7 +85,7 @@ pub fn event(event: &Value) {
             entry[key] = json!(value);
         }
     }
-    for key in ["elapsed_ms", "prepare_ms", "device_commit_to_ack_ms", "attempt", "safe_to_fallback"] {
+    for key in ["elapsed_ms", "prepare_ms", "context_turns", "device_commit_to_ack_ms", "attempt", "safe_to_fallback"] {
         let value = if !event[key].is_null() { &event[key] } else { &event["payload"][key] };
         if value.is_u64() || value.is_boolean() { entry[key] = value.clone(); }
     }

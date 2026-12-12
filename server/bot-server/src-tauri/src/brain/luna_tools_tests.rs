@@ -22,6 +22,11 @@ fn connector_with_failure(action:Value,fail_after_tool:bool)->fast_responder::co
                     "model/list"=>out.push(json!({"id":id,"result":{"data":[{"id":"gpt-6-luna","displayName":"GPT-6-Luna","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}],"nextCursor":null}})),
                     "thread/start"=>{
                         assert_eq!(v["params"]["sandbox"],"read-only");
+                        let rules = v["params"]["developerInstructions"].as_str().unwrap();
+                        assert!(rules.contains(INSTRUCTIONS));
+                        assert!(!rules.contains("正在和家人面对面说话"));
+                        assert!(rules.contains("每轮的输入来源以宿主说明为准") && rules.contains("纯文字里描述的声音"));
+                        assert!(rules.contains("课本原理") && rules.contains("原生 web 搜索"));
                         assert!(v["params"]["dynamicTools"].as_array().unwrap().iter().any(|t|t["name"]=="xiaodai_control"));
                         out.push(json!({"id":id,"result":{"thread":{"id":"tool-thread"}}}));
                     },

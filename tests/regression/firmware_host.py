@@ -17,6 +17,7 @@ SOURCES = {
     "vision_attention/test_vision_attention": ["vision_attention/vision_attention.c", "vision_attention/pupil_candidate.c"],
     "face/test_eve_pose": [], "face/test_eve_gaze": [], "face/test_gaze_smoothing": [],
     "bot_audio/test_followup_vad": [],
+    "bot_audio/test_playback_wait": [],
     "bot_audio/test_wake_eligible": [], "bot_audio/test_policy_retry": [],
     "bot_audio/test_barge_gate": [],
     "brain_link/test_turn_handoff": [],

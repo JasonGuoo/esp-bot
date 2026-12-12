@@ -489,33 +489,40 @@ impl TaskService{
         tx.commit().map_err(db_error)?;Ok(None)
     }
     /// The frozen full text of a summary that is still waiting for yes or no.
-    pub fn expansion_target(&self,household:&str,speaker:Option<&str>)->Result<Option<InboxView>,String>{
+    /// Only the receipt confirmed by this activation may be answered. Never
+    /// infer the target from the newest result in the household.
+    pub fn summary_reply(&self, household: &str, speaker: Option<&str>, id: &str,
+                         revision: i64, decline: bool) -> Result<Option<InboxView>, String> {
         valid_id(household)?;
-        let db=self.db.lock().map_err(|_|"task_database_lock")?;
-        let fresh=now()-super::task_delivery::PARTIAL_WAIT_MS;
-        let mut statement=db.prepare("SELECT i.delivery_id FROM delivery_inbox i JOIN tasks t ON t.id=i.task_id WHERE t.household_id=?1 AND i.migrated=0 AND i.state='partial' AND i.kind='result' AND i.created_at_ms>=?2 ORDER BY i.created_at_ms DESC LIMIT 8").map_err(db_error)?;
-        let rows=statement.query_map(params![household,fresh],|r|r.get::<_,String>(0)).map_err(db_error)?;
-        let ids=rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-        drop(statement);
-        for id in ids {
-            let row=load_inbox(&db,&id)?;
-            if scope_visible(&row.scope,row.private_scope,speaker) {
-                return Ok(Some(view_of(&row)));
-            }
+        valid_id(id)?;
+        let mut db = self.db.lock().map_err(|_| "task_database_lock")?;
+        let tx = db.transaction().map_err(db_error)?;
+        let fresh = now() - super::task_delivery::PARTIAL_WAIT_MS;
+        let eligible: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delivery_inbox i JOIN tasks t ON i.task_id=t.id
+             WHERE t.household_id=?1 AND i.delivery_id=?2 AND i.delivery_revision=?3
+             AND i.result_revision=t.result_revision AND i.migrated=0 AND i.state='partial'
+             AND i.kind='result' AND i.promise='summary' AND i.created_at_ms>=?4)",
+            params![household,id,revision,fresh], |r| r.get(0)).map_err(db_error)?;
+        if !eligible {return Ok(None);}
+        let row = load_inbox(&tx,id)?;
+        if !scope_visible(&row.scope,row.private_scope,speaker) {return Ok(None);}
+        if decline {
+            tx.execute("UPDATE delivery_inbox SET state='delivered',delivery_revision=delivery_revision+1,promise='full'
+                        WHERE delivery_id=?1 AND delivery_revision=?2 AND state='partial'",
+                       params![id,revision]).map_err(db_error)?;
+            tx.commit().map_err(db_error)?;
+            drop(db);
+            self.publish_hint();
         }
-        Ok(None)
+        Ok(Some(view_of(&row)))
     }
-    /// A no, or the wait expiring, means the summary was the delivery.
-    pub fn settle_partials(&self,household:&str)->Result<usize,String>{
-        valid_id(household)?;
-        let db=self.db.lock().map_err(|_|"task_database_lock")?;
-        let n=db.execute("UPDATE delivery_inbox SET state='delivered',delivery_revision=delivery_revision+1,promise='full' WHERE state='partial' AND task_id IN (SELECT id FROM tasks WHERE household_id=?1)",[household]).map_err(db_error)?;
-        drop(db);self.publish_hint();Ok(n)
-    }
-    pub fn defer_results(&self,household:&str,activation:&str)->Result<usize,String>{
+    pub fn defer_results(&self,household:&str,activation:&str,speaker:Option<&str>)->Result<usize,String>{
         valid_id(household)?;if !activation.is_empty(){valid_id(activation)?;}
         let db=self.db.lock().map_err(|_|"task_database_lock")?;
-        let n=db.execute("UPDATE delivery_inbox SET state='deferred',hold_activation=?2,delivery_revision=delivery_revision+1 WHERE migrated=0 AND kind='result' AND state IN ('pending_delivery','deferred') AND (hold_activation IS NULL OR hold_activation!=?2) AND task_id IN (SELECT id FROM tasks WHERE household_id=?1)",params![household,activation]).map_err(db_error)?;
+        let n=db.execute("UPDATE delivery_inbox SET state='deferred',hold_activation=?2,delivery_revision=delivery_revision+1 WHERE migrated=0 AND kind='result' AND state IN ('pending_delivery','deferred') AND (hold_activation IS NULL OR hold_activation!=?2)
+            AND ((private_scope=0 AND recipient_scope='household') OR (private_scope=1 AND recipient_scope='person:'||?3))
+            AND task_id IN (SELECT id FROM tasks WHERE household_id=?1)",params![household,activation,speaker]).map_err(db_error)?;
         drop(db);self.publish_hint();Ok(n)
     }
     pub fn claim_delivery(&self,delivery_id:&str,expected_revision:i64,lease_id:&str,playback_id:&str)->Result<i64,String>{
@@ -986,6 +993,12 @@ impl TaskService{
         db.execute("INSERT INTO playbacks(id,presentation_id,revision,lease_id,state) VALUES(?1,?2,?3,?4,'prepared')",params![id,plan.presentation_id,plan.revision,lease_id]).map_err(db_error)?;Ok(id)
     }
     pub fn record_receipt(&self,receipt:PlaybackReceipt)->Result<bool,String>{
+        self.persist_receipt(receipt,false)
+    }
+    pub fn record_segment_receipt(&self,receipt:PlaybackReceipt)->Result<bool,String>{
+        self.persist_receipt(receipt,true)
+    }
+    fn persist_receipt(&self,receipt:PlaybackReceipt,aggregate:bool)->Result<bool,String>{
         if !matches!(receipt.state.as_str(),"prepared"|"dispatched"|"displayed"|"audio_started"|"audio_progress"|"audio_completed"|"completed"|"failed"|"cancelled"){return Err("playback_receipt_state".into());}
         let plan=self.load_plan(&receipt.presentation_id,Some(receipt.presentation_revision))?;
         if !plan.segments.iter().any(|s|s.segment_id==receipt.segment_id){return Err("playback_receipt_segment".into());}
@@ -1002,7 +1015,18 @@ impl TaskService{
         let current=require_lease(&tx,&receipt.output_lease_id).is_ok();
         tx.execute("INSERT INTO playback_receipts(receipt_id,playback_id,sequence,receipt_json,received_at_ms) VALUES(?1,?2,?3,?4,?5)",params![receipt.receipt_id,receipt.playback_id,receipt.sequence as i64,serialized,now()]).map_err(db_error)?;
         tx.execute("UPDATE playbacks SET last_seq=?2,state=?3 WHERE id=?1",params![receipt.playback_id,receipt.sequence as i64,receipt.state]).map_err(db_error)?;
-        tx.commit().map_err(db_error)?;Ok(current)
+        // A failed segment must be retryable before we answer the device.
+        // An unavailable image alone must not release the spoken result.
+        let released = if aggregate && receipt.state=="failed" {
+            tx.execute("UPDATE delivery_inbox SET state='pending_delivery',hold_activation=NULL,
+                        attempted_lease_id=NULL,playback_id=NULL,delivery_revision=delivery_revision+1
+                        WHERE state='offered' AND attempted_lease_id=?1 AND playback_id=?2",
+                       params![receipt.output_lease_id,receipt.playback_id]).map_err(db_error)?
+        } else {0};
+        tx.commit().map_err(db_error)?;
+        drop(db);
+        if released>0 {self.publish_hint();}
+        Ok(current)
     }
     pub fn receipts(&self,presentation_id:&str)->Result<Vec<Value>,String>{
         let db=self.db.lock().map_err(|_|"task_database_lock")?;
@@ -1490,6 +1514,28 @@ mod tests {
     }
 
     #[test]
+    fn responsive_summary_is_scoped_and_revision_checked() {
+        let dir = std::env::temp_dir().join(format!("scoped-{}",uuid::Uuid::new_v4()));
+        let s = TaskService::open(dir, TaskConfig::default(), Arc::new(|_|{})).unwrap();
+        let task=s.submit(NewTask{household_id:"house".into(),daily_conversation_id:"day".into(),
+            conversation_turn_id:"turn".into(),capability:"agent.work".into(),
+            input:json!({"prompt":"查资料","private_profile_id":"alex"}),intent_key:"private".into()},false).unwrap();
+        s.set_state(&task.task_id,TaskState::Succeeded,"done",Some(json!({"summary":"资".repeat(120)}))).unwrap();
+        let row=s.inbox_row(&task.task_id).unwrap().unwrap();
+        assert_eq!(s.defer_results("house","device",None).unwrap(),0);
+        let id=&row.delivery_id;
+        let claim=s.claim_delivery(id,row.revision,"lease","play").unwrap();
+        s.apply_playback(id,claim,"lease",true,&row.summary,false).unwrap();
+        for (house,person,revision) in [("other",Some("alex"),claim+1),("house",None,claim+1),
+            ("house",Some("other"),claim+1),("house",Some("alex"),claim)] {
+            assert!(s.summary_reply(house,person,id,revision,true).unwrap().is_none());
+        }
+        assert!(s.summary_reply("house",Some("alex"),id,claim+1,false).unwrap().is_some());
+        assert!(s.summary_reply("house",Some("alex"),id,claim+1,true).unwrap().is_some());
+        assert!(s.summary_reply("house",Some("alex"),id,claim+1,true).unwrap().is_none());
+    }
+
+    #[test]
     fn a_summary_can_be_finished_declined_or_aged_out() {
         let dir = std::env::temp_dir().join(format!("xiaodai-inbox-expand-{}", uuid::Uuid::new_v4()));
         let service = TaskService::open(dir.clone(), TaskConfig::default(), Arc::new(|_| {})).unwrap();
@@ -1499,18 +1545,18 @@ mod tests {
         let row = service.inbox_row(&task.task_id).unwrap().unwrap();
         let offered = service.claim_delivery(&row.delivery_id, row.revision, "lease-sum", "playback-sum").unwrap();
         assert_eq!(service.apply_playback(&row.delivery_id, offered, "lease-sum", true, &row.summary, false).unwrap(), "partial");
-        let full = service.expansion_target("house", None).unwrap().unwrap();
+        let full = service.summary_reply("house", None, &row.delivery_id, offered+1, false).unwrap().unwrap();
         assert_eq!(full.result_text.chars().count(), 120);
-        service.settle_partials("house").unwrap();
+        service.summary_reply("house", None, &row.delivery_id, offered+1, true).unwrap();
         assert_eq!(service.inbox_state(&task.task_id).unwrap().as_deref(), Some("delivered"));
-        assert!(service.expansion_target("house", None).unwrap().is_none());
+        assert!(service.summary_reply("house", None, &row.delivery_id, offered+1, false).unwrap().is_none());
         let second = sample(&service, "intent-age", "另一件");
         service.set_state(&second.task_id, TaskState::Succeeded, "done", Some(json!({"summary": "资".repeat(90)}))).unwrap();
         let aged = service.inbox_row(&second.task_id).unwrap().unwrap();
         let offered = service.claim_delivery(&aged.delivery_id, aged.revision, "lease-age", "playback-age").unwrap();
         service.apply_playback(&aged.delivery_id, offered, "lease-age", true, &aged.summary, false).unwrap();
         service.age_row(&aged.delivery_id, crate::time::now_ms() as i64 - crate::brain::task_delivery::PARTIAL_WAIT_MS - 1).unwrap();
-        assert!(service.expansion_target("house", None).unwrap().is_none(), "a summary older than the wait is not expanded");
+        assert!(service.summary_reply("house", None, &aged.delivery_id, offered+1, false).unwrap().is_none(), "a summary older than the wait is not expanded");
         assert!(!service.hint_pending(), "a stale summary does not keep the curious hint");
         service.retain().unwrap();
         assert_eq!(service.inbox_state(&second.task_id).unwrap().as_deref(), Some("delivered"));

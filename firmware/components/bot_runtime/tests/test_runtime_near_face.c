@@ -1072,11 +1072,15 @@ static void test_interrupt_reserves_and_adopts_capture_token(void)
     assert(offered.session_id==old.session_id && offered.turn_id==old.turn_id+1 &&
            offered.epoch==old.epoch+1 && !state.interrupt_accepted && !state.audio_uplink_permitted);
     post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_BARGE_IN,.source=BOT_SOURCE_AUDIO,
-        .token=old,.observed_ms=1110,.data.playback={.id=99}});
+        .token=old,.observed_ms=1110,.data.playback={.id=99,.speech_confirmed=true}});
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_UTTERANCE_STARTED,.source=BOT_SOURCE_AUDIO,
+        .token=old,.observed_ms=1111,.data.utterance={.echo_safe=true}});
+    post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_BARGE_IN,.source=BOT_SOURCE_AUDIO,
+        .token=old,.observed_ms=1112,.data.playback={.id=1}});
     bot_runtime_get_snapshot(runtime,&state);
     assert(state.token.epoch==old.epoch && !state.interrupt_accepted);
     post_event(&bus,runtime,(bot_event_t){.kind=BOT_EVENT_BARGE_IN,.source=BOT_SOURCE_AUDIO,
-        .token=old,.observed_ms=1120,.data.playback={.id=1}});
+        .token=old,.observed_ms=1120,.data.playback={.id=1,.speech_confirmed=true}});
     bot_runtime_get_snapshot(runtime,&state);
     assert(state.token.epoch==offered.epoch && state.token.turn_id==offered.turn_id &&
            state.interrupt_accepted && state.supplement_turn &&

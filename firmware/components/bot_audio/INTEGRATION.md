@@ -2,7 +2,7 @@
 
 Public API is `include/bot_audio.h`. Load saved `bot_voice_settings_t`, use `bot_audio_default_config()` with `output_volume = muted ? 0 : volume_percent`, set callbacks/context, create, call `bot_audio_set_controls()` with the complete saved settings, then start. Pre-start requests survive the status reset; PA stays off during initialization. `bot_audio` alone owns I2S and the ES8389 IN_OUT codec. Platform may call idempotent `bsp_i2c_init()` for the shared bus, but must not call `bsp_audio_init()`, either BSP codec helper, or read/write that I2S peripheral.
 
-Callbacks must be short, nonblocking and thread-safe; never call start/stop/destroy. Copy epoch/session_id/turn_id/focus_generation explicitly to the runtime token, and copy borrowed reason/PCM before returning. All observed times are local `esp_timer_get_time()`; divide by 1000 for bus milliseconds. VAD has `echo_safe=false`; automatic VAD barge-in remains disabled. Wake events only carry the complete `小呆小呆`. Wake `echo_safe=true` means local playback/tail/DMA/AFE suppression was clear, not validated AEC. WakeNet has no available score; MN's native score is uncalibrated, never measured accuracy.
+Callbacks must be short, nonblocking and thread-safe; never call start/stop/destroy. Copy epoch/session_id/turn_id/focus_generation explicitly to the runtime token, and copy borrowed reason/PCM before returning. All observed times are local `esp_timer_get_time()`; divide by 1000 for bus milliseconds. VAD alone cannot interrupt playback regardless of `echo_safe`. Wake events only carry the complete `小呆小呆`. Wake `echo_safe=true` means local playback/tail/DMA/AFE suppression was clear, not validated AEC. WakeNet has no available score; MN's native score is uncalibrated, never measured accuracy.
 
 ## Capture lease and follow-up
 
@@ -55,7 +55,7 @@ STARTED follows the first successful PCM codec write. PLAYBACK_PROGRESS uses the
 
 END drains prior audio before PA-off/zero purge and DONE. `bot_audio_playback_cancel(audio, 0)` sets a capacity-independent latch and gates PA immediately; the worker purges the queue/DMA and emits CANCELLED. Errors emit FAILED; failed drain prevents subsequent playback until successful stop/restart. These are software/driver completion observations, not measured acoustic end times.
 
-Every successful BEGIN, including pre-first-frame reservation, blocks wake/VAD/ambient/PCM and clears retained onset. After completion, default tail is 800 ms, then one RX DMA capacity plus one capture frame is discarded and AFE/VAD/MN state reset before release. Runtime waits for completion and this tail-clear state before authorizing subsequent listening. There is no AEC or voice barge-in; explicit touch/cancel remains available.
+Every successful BEGIN, including pre-first-frame reservation, blocks wake/VAD/ambient/PCM and clears retained onset. After completion, default tail is 800 ms, then one RX DMA capacity plus one capture frame is discarded and AFE/VAD/MN state reset before release. Runtime waits for completion and this tail-clear state before authorizing subsequent listening. Default builds keep AEC and voice barge-in off. Explicit touch/cancel remains available.
 
 ## Official dependencies and model configuration
 
@@ -80,12 +80,29 @@ The historical first real S31 build/flash on 2026-11-06 is recorded in [the boar
 Default half-duplex remains unchanged pending physical acceptance. With both
 hardware-reference AEC and acoustic interruption explicitly enabled, runtime
 reserves a next-turn capture token during authorized session playback. The audio
-owner buffers AFE output and the official VAD onset cache under this token before
-reporting BARGE_IN. Runtime adopts that exact token through its revoke barrier.
+owner buffers AFE output and the official VAD onset cache under this token.
+Local VAD cannot authorize BARGE_IN. Only a fresh Mac speech.confirmed for
+this playback, probe and uninterrupted onset can do so. Runtime rechecks
+the source, confirmation, token and playback before adopting through its revoke barrier.
 Only this adoption bypasses the ordinary post-playback input reset; Stop and
 settings revoke it normally. A 1500 ms protected buffer fails closed on prefix
 loss. Partial VAD cache blocks preserve their actual sample count. No pre-wake
 PCM is uploaded and no previous-turn PCM is relabelled.
+
+When the paired Mac advertises `speech.probe.v1`, the experimental build can
+send one binary WSS message per eligible content/final clip. Its 28-byte header
+is ASCII XBP1 and six little-endian u32s (playing epoch, session, turn, focus
+generation, stream ID and nonzero probe ID). The remainder is 0.5 to 1.2 s
+of mono PCM16LE at 16 kHz. The playing identity binds the check only. The
+future-token ring remains local until adoption. A probe never enters normal
+capture, memory or task dispatch. While checking, playback continues. The Mac
+has 600 ms from receipt and the device allows less than 800 ms from offering
+the check. Missing capability, failed send, lost prefix, stale reference,
+busy ASR or no verdict all leave playback alone. Explicit touch Stop stays local.
+The opt-in build starts one PSRAM-backed sender with the secure media task.
+One slot covers queueing and transmission together. Capture never waits for
+capacity. The sender revalidates ownership and discards packets aged 150 ms
+or more before writing. Logs contain status and counts, never the PCM.
 
 Candidate retention now uses a recent, unclipped hardware reference (200 ms
 freshness) inside that existing future lease. Confirmation still requires

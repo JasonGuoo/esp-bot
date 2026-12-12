@@ -122,15 +122,15 @@ config BOT_AUDIO_HARDWARE_REFERENCE_AEC
         echo suppression, double-talk, silence, volume, drift and cancel tests.
 
 config BOT_AUDIO_AEC_BARGE_IN
-    bool "Allow locally detected AEC residual speech to interrupt a reply"
+    bool "Request Mac confirmation of AEC speech before interrupting a reply"
     depends on BOT_AUDIO_HARDWARE_REFERENCE_AEC
     default n
     help
         After a real playback operation and stable, unclipped hardware reference,
-        sustained speech in AFE output emits a token-bound local interruption.
-        Missing/stale/clipped reference closes this path immediately. PCM upload
-        remains gated during playback; a new token and RX/AFE fence are required
-        after interruption. No pre-wake or old-token onset is retransmitted.
+        sustained residual speech may send a bounded WSS probe to a paired Mac
+        advertising speech.probe.v1. No ordinary capture stream is opened.
+        Adoption requires matching server confirmation and a fresh reference.
+        Missing/stale/clipped reference closes this path immediately.
         Default off until real-board double-talk/false-interruption validation.
 
 config BOT_AUDIO_PLAYBACK_QUEUE_FRAMES

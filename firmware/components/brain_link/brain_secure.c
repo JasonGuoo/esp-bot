@@ -33,7 +33,7 @@
 
 static const char *TAG = "brain_secure";
 enum { URL_SIZE = 256, CERT_SIZE = 2048, TOKEN_SIZE = 65, RX_SIZE = 8192,
-       PCM_SAMPLES = 320, PCM_QUEUE_FRAMES = 96, PLAIN_RX_SIZE = 4096, PLAIN_MAC_SIZE = 32,
+       PCM_SAMPLES = 320, PCM_QUEUE_FRAMES = BRAIN_PCM_QUEUE_FRAMES, PLAIN_RX_SIZE = 4096, PLAIN_MAC_SIZE = 32,
        IMAGE_ERROR_CODE_BYTES = 40, MAX_REPLY_PCM_BYTES = 120 * 16000 * 2 };
 typedef struct { uint32_t version; char url[URL_SIZE], cert[CERT_SIZE], token[TOKEN_SIZE]; } provision_t;
 typedef struct { bot_session_token_t token; uint64_t timestamp_ms; uint16_t count; int16_t pcm[PCM_SAMPLES]; } pcm_frame_t;
@@ -45,9 +45,12 @@ typedef struct {
     /* VAD is only a veto on sealing; runtime still grants every PCM lease. */
     bool capture_vad_active;
     uint32_t capture_revision, pcm_callbacks;
-    int64_t capture_end_us;
+    int64_t capture_end_us, resume_energy_us;
     bool audio_supported, spoken_answers, session_spoken, followup_armed;
     bool live_available, live_session, supplement_turn;
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+    bool probe_available;
+#endif
     bool presentation_supported, presentation_valid, segment_active, segment_final;
     bool segment_text_done, segment_image_done, segment_audio_done, segment_failed, segment_video;
     uint32_t presentation_sequence, presentation_index, segment_generation, presented_segments, segment_hold_ms;
@@ -328,7 +331,7 @@ void brain_secure_update(const bot_runtime_snapshot_t *state) {
     if (!state) return;
     portENTER_CRITICAL(&s_lock);
     if (!same(s.desired,state->token)) {
-        s.capture_vad_active=false;s.capture_end_us=0;++s.capture_revision;
+        s.capture_vad_active=false;s.capture_end_us=0;s.resume_energy_us=0;++s.capture_revision;
     } else if (s.utterance!=state->utterance_active) ++s.capture_revision;
     /* A speaker-only unprompted line keeps the session open for output; it
      * never grants pcm_permitted, which still follows audio_uplink_permitted. */
@@ -399,6 +402,17 @@ void brain_secure_audio_event(const bot_audio_event_t *event) {
     if (!event) return;
     const bot_session_token_t token={event->token.epoch,event->token.session_id,
         event->token.turn_id,event->token.focus_generation};
+    if (event->kind==BOT_AUDIO_EVENT_ONSET_ENERGY) {
+        portENTER_CRITICAL(&s_lock);
+        if (s.authenticated && s.active && s.phase==CAPTURING && s.capture_end_us &&
+            !s.capture_vad_active && same(token,s.desired) && same(token,s.remote) &&
+            event->observed_us>s.capture_end_us && event->observed_us-s.capture_end_us<=200000) {
+            s.resume_energy_us=event->observed_us;
+            ++s.capture_revision;
+        }
+        portEXIT_CRITICAL(&s_lock);
+        return;
+    }
     if (event->kind==BOT_AUDIO_EVENT_VAD_STARTED || event->kind==BOT_AUDIO_EVENT_VAD_ENDED) {
         /* Observe resumed speech before its queued runtime event is consumed.
          * This cannot grant capture or uplink; it only defers audio.commit. */
@@ -406,7 +420,8 @@ void brain_secure_audio_event(const bot_audio_event_t *event) {
         if (s.authenticated && s.active && s.phase==CAPTURING &&
             same(token,s.desired) && same(token,s.remote)) {
             s.capture_vad_active=event->kind==BOT_AUDIO_EVENT_VAD_STARTED;
-            if (!s.capture_vad_active) s.capture_end_us=event->observed_us;
+            s.capture_end_us=s.capture_vad_active ? 0 : event->observed_us;
+            s.resume_energy_us=0;
             ++s.capture_revision;
         }
         portEXIT_CRITICAL(&s_lock);
@@ -564,6 +579,110 @@ static uint32_t read32(const unsigned char *p) {
     return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
 }
 static void write32(unsigned char *p,uint32_t n) { for (unsigned i=0;i<4;i++) p[i]=(unsigned char)(n>>(8*i)); }
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+/* Only one short-lived probe, never queued behind another. Neither the
+ * capture callback nor the playback pump may wait on a WSS write. */
+static atomic_bool probe_busy;
+static QueueHandle_t probe_queue; /* published once under s_lock */
+typedef struct {
+    bot_session_token_t token;
+    uint32_t playback, stream;
+    size_t length;
+    int64_t created;
+    unsigned char wire[];
+} speech_probe_t;
+
+/* s_lock held */
+static bool probe_current(bot_session_token_t token, uint32_t playback, uint32_t stream) {
+    return s.authenticated && s.probe_available && s.active && s.segment_active &&
+        s.activation!=BOT_ACTIVATION_PROACTIVE &&
+        (s.playback_purpose==BOT_PLAYBACK_CONTENT || s.playback_purpose==BOT_PLAYBACK_FINAL) &&
+        s.phase==PLAYING && !s.playback_cancel_requested && s.playback_id==playback &&
+        s.playback_stream==stream && same(token,s.desired) && same(token,s.remote) &&
+        same(token,s.playback_token);
+}
+static void probe_free(speech_probe_t *p) {
+    if (p) {
+        volatile unsigned char *bytes=p->wire;
+        for (size_t i=0;i<p->length;i++) bytes[i]=0;
+        heap_caps_free(p);
+    }
+    atomic_store(&probe_busy,false);
+}
+static void probe_send(speech_probe_t *p) {
+    portENTER_CRITICAL(&s_lock);
+    bool current=probe_current(p->token,p->playback,p->stream);
+    portEXIT_CRITICAL(&s_lock);
+    bool connected=s_ws && esp_websocket_client_is_connected(s_ws);
+    int64_t age=esp_timer_get_time()-p->created;
+    if (brain_probe_can_send(current,connected,age)) {
+        int sent=esp_websocket_client_send_bin(s_ws,(const char *)p->wire,(int)p->length,pdMS_TO_TICKS(150));
+        ESP_LOGI(TAG,"Speech probe playback=%lu sent=%d",(unsigned long)p->playback,sent==(int)p->length);
+    } else ESP_LOGI(TAG,"Speech probe expired current=%d connected=%d age_ms=%lld",current,connected,(long long)(age/1000));
+    probe_free(p);
+}
+static void probe_worker(void *arg) {
+    speech_probe_t *p;
+    for (;;) {
+        if (xQueueReceive((QueueHandle_t)arg,&p,portMAX_DELAY)==pdTRUE) probe_send(p);
+    }
+}
+static void probe_start(void) {
+    QueueHandle_t queue=xQueueCreate(1,sizeof(speech_probe_t *));
+    if (!queue || xTaskCreateWithCaps(probe_worker,"voice_probe",8192,queue,5,NULL,
+                                     MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS) {
+        if (queue) vQueueDelete(queue);
+        ESP_LOGW(TAG,"Speech probe unavailable");
+        return;
+    }
+    portENTER_CRITICAL(&s_lock); probe_queue=queue; portEXIT_CRITICAL(&s_lock);
+}
+void brain_secure_probe(bot_audio_token_t source, uint32_t playback, uint32_t probe,
+                        const bot_audio_pcm_t *frames, size_t count) {
+    bot_session_token_t token={source.epoch,source.session_id,source.turn_id,source.focus_generation};
+    portENTER_CRITICAL(&s_lock);
+    uint32_t stream=s.playback_stream;
+    bool current=probe_current(token,playback,stream);
+    QueueHandle_t queue=probe_queue;
+    bool supported=s.probe_available;
+    unsigned phase=s.phase, purpose=s.playback_purpose;
+    portEXIT_CRITICAL(&s_lock);
+    if (!current || !queue || !frames || !count || !probe || !playback || !stream) {
+        ESP_LOGI(TAG,"Speech probe skipped supported=%d worker=%d phase=%u purpose=%u",supported,queue!=NULL,phase,purpose);
+        return;
+    }
+    size_t samples=0;
+    for (size_t i=0;i<count;i++) {
+        if (!frames[i].echo_cancelled || !frames[i].samples || frames[i].sample_rate!=16000 ||
+            frames[i].sample_count>19200-samples) {
+            ESP_LOGW(TAG,"Speech probe invalid frame");
+            return;
+        }
+        samples+=frames[i].sample_count;
+    }
+    if (samples<8000 || atomic_exchange(&probe_busy,true)) {
+        ESP_LOGI(TAG,"Speech probe busy or short");
+        return;
+    }
+    size_t length=28+samples*2;
+    speech_probe_t *p=heap_caps_malloc(sizeof(*p)+length,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if (!p) {ESP_LOGW(TAG,"Speech probe insufficient memory");probe_free(NULL);return;}
+    p->token=token;p->playback=playback;p->stream=stream;p->length=length;p->created=esp_timer_get_time();
+    memcpy(p->wire,"XBP1",4);
+    write32(p->wire+4,source.epoch);write32(p->wire+8,source.session_id);
+    write32(p->wire+12,source.turn_id);write32(p->wire+16,source.focus_generation);
+    write32(p->wire+20,stream);write32(p->wire+24,probe);
+    size_t at=28;
+    for (size_t i=0;i<count;i++) {
+        size_t n=frames[i].sample_count*2;
+        memcpy(p->wire+at,frames[i].samples,n);at+=n;
+    }
+    if (xQueueSend(queue,&p,0)!=pdTRUE) {
+        ESP_LOGW(TAG,"Speech probe queue full");
+        probe_free(p);
+    }
+}
+#endif
 static bool decode_key(const char *hex,uint8_t out[32]) {
     if (!hex || strlen(hex)!=64) return false;
     for (size_t i=0;i<32;i++) {
@@ -732,6 +851,9 @@ static void text_message(const char *data,size_t n) {
             bool audio_supported=array_has_string(cJSON_GetObjectItemCaseSensitive(root,"capabilities"),"audio.reply.v1");
             portENTER_CRITICAL(&s_lock); s.authenticated=true; s.silent_supported=supported;
             s.audio_supported=audio_supported;
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+            s.probe_available=array_has_string(cJSON_GetObjectItemCaseSensitive(root,"capabilities"),"speech.probe.v1");
+#endif
             s.live_available=array_has_string(cJSON_GetObjectItemCaseSensitive(root,"capabilities"),"conversation.live.v1");
             s.live_session=false;
             s.presentation_supported=array_has_string(cJSON_GetObjectItemCaseSensitive(root,"capabilities"),"presentation.segments.v1");
@@ -988,6 +1110,19 @@ static void text_message(const char *data,size_t n) {
         } else if (!strcmp(event->valuestring,"audio.complete") && fresh && phase==PLAYING) {
             /* TCP and WSS are independent; the authenticated plain-audio end
              * frame, not this control event, closes local playback. */
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+        } else if (!strcmp(event->valuestring,"speech.confirmed") && fresh) {
+            uint32_t stream,probe;
+            bot_session_token_t returned;
+            if (!json_token(cJSON_GetObjectItemCaseSensitive(root,"runtime"),&returned) ||
+                !json_uint(cJSON_GetObjectItemCaseSensitive(root,"stream_id"),UINT32_MAX,&stream) ||
+                !json_uint(cJSON_GetObjectItemCaseSensitive(root,"probe_id"),UINT32_MAX,&probe)) goto done;
+            portENTER_CRITICAL(&s_lock);
+            uint32_t playback=s.playback_id;
+            bool current=probe_current(returned,playback,stream);
+            portEXIT_CRITICAL(&s_lock);
+            if (current) bot_audio_confirm_probe(s_audio,playback,probe);
+#endif
         } else if (!strcmp(event->valuestring,"audio.cancelled")) {
             bot_session_token_t returned;uint32_t stream;
             portENTER_CRITICAL(&s_lock);
@@ -1167,6 +1302,11 @@ static bool plain_connect(const secure_state_t *state) {
     struct timeval wait={.tv_sec=3,.tv_usec=0};
     int ready=select(fd+1,NULL,&writable,NULL,&wait), error=0;socklen_t size=sizeof(error);
     if (ready!=1 || getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&size)<0 || error!=0) {close(fd);return false;}
+    /* The WSS commit may overtake the last partial TCP segment. Don't
+     * deliberately hold a small PCM write behind a previous packet's ACK. */
+    int no_delay=1;
+    if (setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&no_delay,sizeof(no_delay))<0)
+        ESP_LOGW(TAG,"Plain audio TCP_NODELAY unavailable: errno=%d",errno);
     s_plain_fd=fd;memcpy(s_plain_key,state->plain_key,sizeof(s_plain_key));
     return true;
 }
@@ -1175,11 +1315,11 @@ static bool plain_hmac(const unsigned char *data,size_t length,unsigned char out
     return md && mbedtls_md_hmac(md,s_plain_key,sizeof(s_plain_key),data,length,out)==0;
 }
 static bool plain_send_all(const unsigned char *data,size_t length,bot_session_token_t token) {
-    size_t sent=0;int64_t deadline=esp_timer_get_time()+1500000;
+    size_t sent=0;int64_t deadline=esp_timer_get_time()+BRAIN_PCM_WRITE_MS*1000LL;
     int last_error=0;unsigned attempts=0;
     while (sent<length && esp_timer_get_time()<deadline) {
         portENTER_CRITICAL(&s_lock);
-        bool valid=s.authenticated && s.active && same(s.desired,token) && same(s.remote,token);
+        bool valid=s.authenticated && s.active && s.phase==CAPTURING && same(s.desired,token) && same(s.remote,token);
         portEXIT_CRITICAL(&s_lock);
         if (!valid || s_plain_fd<0) {
             ESP_LOGW(TAG,"Plain audio send stopped: session changed or socket closed");
@@ -1194,7 +1334,9 @@ static bool plain_send_all(const unsigned char *data,size_t length,bot_session_t
             return false;
         }
         fd_set writable;FD_ZERO(&writable);FD_SET(s_plain_fd,&writable);
-        struct timeval wait={.tv_sec=0,.tv_usec=50000};
+        int64_t poll_us=brain_pcm_poll_us(valid,deadline-esp_timer_get_time());
+        if (!poll_us) break;
+        struct timeval wait={.tv_sec=0,.tv_usec=poll_us};
         if (select(s_plain_fd+1,NULL,&writable,NULL,&wait)<0 && errno!=EINTR) {
             ESP_LOGW(TAG,"Plain audio socket select failed: errno=%d",errno);
             return false;
@@ -1720,7 +1862,11 @@ static bool send_packet(const pcm_frame_t *packet,uint32_t stream,uint32_t seque
 }
 static void secure_task(void *unused) {
     (void)unused;
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+    probe_start();
+#endif
     bool pause_sent=false;
+    unsigned queue_peak=0, longest_write_ms=0;
     bool heard=false, ending=false, diagnostic_paused=false;
     int64_t ending_us=0, started_us=0, diagnostic_started_us=0;
     image_download_t download={0};
@@ -1753,9 +1899,18 @@ static void secure_task(void *unused) {
             if (bot_lan_resume_auto()==ESP_OK) diagnostic_paused=false;
         }
         if (!state.authenticated) { plain_close();flush_pcm(); heard=false; ending=false; vTaskDelay(pdMS_TO_TICKS(50)); continue; }
-        if (atomic_exchange(&s_overflow,false)) {
-            portENTER_CRITICAL(&s_lock);bot_session_token_t token=s_overflow_token;portEXIT_CRITICAL(&s_lock);
-            flush_pcm();fail_operation(token,"Secure audio queue overflow");continue;
+        if (atomic_load(&s_overflow)) {
+            portENTER_CRITICAL(&s_lock);
+            bot_session_token_t token=s_overflow_token;
+            atomic_store(&s_overflow,false);
+            bool current=s.phase==CAPTURING && same(token,s.remote) && same(token,s.desired);
+            if (current) s.audio_allowed=false;
+            portEXIT_CRITICAL(&s_lock);
+            if (current) {
+                flush_pcm();
+                fail_operation(token,"Secure audio queue overflow");
+            }
+            continue;
         }
         if (!state.active) {
             if (state.phase==CAPTURING) capture_event(state.remote,false);
@@ -1828,6 +1983,7 @@ static void secure_task(void *unused) {
             portENTER_CRITICAL(&s_lock);s.stream=stream;s.sequence=0;snprintf(s.begin_id,sizeof(s.begin_id),"%s",id);s.phase=BEGINNING;portEXIT_CRITICAL(&s_lock);
             if (!send_text(msg)) fail_operation(state.remote,"Could not start secure audio");
             heard=false;ending=false;started_us=0;pause_sent=false;
+            queue_peak=longest_write_ms=0;
         } else if (state.phase==PLAIN_CONNECTING) {
             if (!plain_connect(&state)) fail_operation(state.remote,"Plain audio connection failed");
             else {
@@ -1836,6 +1992,7 @@ static void secure_task(void *unused) {
                     same(s.desired,state.remote) && same(s.remote,state.remote);
                 if (ready) {
                     memset(s.plain_key,0,sizeof(s.plain_key));
+                    s.capture_end_us=0;s.resume_energy_us=0;
                     s.phase=CAPTURING;s.audio_allowed=true;
                 }
                 portEXIT_CRITICAL(&s_lock);
@@ -1847,13 +2004,20 @@ static void secure_task(void *unused) {
             }
         } else if (state.phase==CAPTURING) {
             if (state.utterance) {heard=true;ending=false;if (!started_us) started_us=esp_timer_get_time();}
-            else if (heard && !ending) {ending=true;ending_us=esp_timer_get_time();}
-            if (ending && state.capture_end_us>ending_us) ending_us=state.capture_end_us;
+            else if (heard) {
+                ending_us=brain_capture_end_at(esp_timer_get_time(),state.capture_end_us,ending ? ending_us : 0);
+                ending=true;
+            }
             pcm_frame_t packet;
             if (xQueueReceive(s_pcm,&packet,pdMS_TO_TICKS(20))==pdTRUE) {
                 portENTER_CRITICAL(&s_lock); bool allowed=s.authenticated&&s.active&&s.audio_allowed&&s.pcm_permitted&&s.phase==CAPTURING&&same(packet.token,s.desired)&&same(packet.token,s.remote);uint32_t seq=s.sequence,stream=s.stream;portEXIT_CRITICAL(&s_lock);
+                unsigned queued=1U+uxQueueMessagesWaiting(s_pcm);
+                if (queued>queue_peak) queue_peak=queued;
+                int64_t write_start=esp_timer_get_time();
                 if (allowed && !send_packet(&packet,stream,seq)) fail_operation(packet.token,"Secure audio send failed");
                 else if (allowed) {
+                    unsigned elapsed=(unsigned)((esp_timer_get_time()-write_start)/1000);
+                    if (elapsed>longest_write_ms) longest_write_ms=elapsed;
                     if (!started_us) started_us=esp_timer_get_time();
                     heard=true;
                     portENTER_CRITICAL(&s_lock);if (s.phase==CAPTURING && same(packet.token,s.remote)) s.sequence++;portEXIT_CRITICAL(&s_lock);
@@ -1872,7 +2036,7 @@ static void secure_task(void *unused) {
                 }
             }
             if (started_us && esp_timer_get_time()-started_us>29000000) { fail_operation(state.remote,"Speech capture timed out"); }
-            else if (ending && esp_timer_get_time()-ending_us>200000 && uxQueueMessagesWaiting(s_pcm)==0) {
+            else if (ending && brain_capture_can_seal(esp_timer_get_time(),ending_us,state.resume_energy_us) && uxQueueMessagesWaiting(s_pcm)==0) {
                 char id[24],runtime[180],msg[400];request_id(id,sizeof(id));runtime_json(runtime,sizeof(runtime),state.remote);
                 uint32_t frames;
                 portENTER_CRITICAL(&s_lock);frames=s.sequence;portEXIT_CRITICAL(&s_lock);
@@ -1883,8 +2047,9 @@ static void secure_task(void *unused) {
                  * cannot be sealed while a producer is about to fill it. */
                 bool current=s.authenticated && s.active && s.phase==CAPTURING &&
                     same(s.desired,state.remote) && same(s.remote,state.remote) &&
-                    !s.utterance && !s.capture_vad_active && !s.pcm_callbacks &&
-                    s.capture_revision==state.capture_revision;
+                    !s.utterance && !s.capture_vad_active &&
+                    brain_capture_drained(atomic_load(&s_overflow),s.pcm_callbacks,
+                                          state.capture_revision,s.capture_revision);
                 if (current) {
                     s.audio_allowed=false;s.progress_seq=0;s.commit_started_us=esp_timer_get_time();
                     snprintf(s.commit_id,sizeof(s.commit_id),"%s",id);s.phase=COMMITTED;
@@ -1900,7 +2065,8 @@ static void secure_task(void *unused) {
                 }
                 capture_event(state.remote,false);
                 if (!send_text(msg)) fail_operation(state.remote,"Could not submit secure audio");
-                else ESP_LOGI(TAG,"Plain LAN audio submitted (%lu frames)",(unsigned long)frames);
+                else ESP_LOGI(TAG,"Plain LAN audio submitted (%lu frames) queued_peak=%u max_write_ms=%u",
+                              (unsigned long)frames,queue_peak,longest_write_ms);
                 heard=false;ending=false;
             }
         } else if (state.phase==COMMITTED && esp_timer_get_time()-state.commit_started_us>=180000000) {

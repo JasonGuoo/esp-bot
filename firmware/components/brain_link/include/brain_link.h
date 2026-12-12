@@ -26,6 +26,10 @@ void brain_secure_update(const bot_runtime_snapshot_t *state);
  * authorize capture/delivery; follow-up preparation alone never sends PCM. */
 bool brain_secure_uplink(const bot_session_token_t *token);
 void brain_secure_pcm(const bot_audio_pcm_t *frame);
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+void brain_secure_probe(bot_audio_token_t source, uint32_t playback, uint32_t probe,
+                        const bot_audio_pcm_t *frames, size_t count);
+#endif
 /** Nonblocking copy of this transport's SESSION hardware playback events.
  * Safe before start and ignores local wake replies / settings previews. */
 void brain_secure_audio_event(const bot_audio_event_t *event);

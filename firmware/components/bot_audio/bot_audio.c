@@ -7,6 +7,7 @@
 #include "bot_audio_afe.h"
 #include "bot_audio_start_buffer.h"
 #include "followup_vad.h"
+#include "playback_wait.h"
 #include "wake_policy.h"
 #include "barge_gate.h"
 #include "reference_gate.h"
@@ -47,7 +48,6 @@
 #define CAPTURE_EXIT BIT0
 #define PLAYBACK_EXIT BIT2
 #define ALL_EXIT (CAPTURE_EXIT | PLAYBACK_EXIT)
-#define PLAYBACK_STARVE_US INT64_C(2000000)
 #define PLAYBACK_PROGRESS_US INT64_C(1000000)
 #define MAX_OUTPUT_VOLUME 60
 #define SOUND_EVENT_INTERVAL_US INT64_C(1200000)
@@ -58,7 +58,6 @@
 #define SOUND_IMPULSE_HOLD_US INT64_C(400000)
 #define AFE_RECOVERY_DELAY_US INT64_C(1500000)
 #define START_ONSET_MARGIN_US INT64_C(256000)
-#define ONSET_ENERGY_HOLD_US INT64_C(320000) /* AFE onset/delay plus a fetch frame */
 #define START_REPLAY_FRAMES_PER_CAPTURE 4U
 
 static const char *TAG = "bot_audio";
@@ -109,8 +108,13 @@ struct bot_audio {
     bot_reference_gate_t reference_gate;
     uint32_t barge_playback_id;
     bot_barge_gate_t barge_gate;
+    bot_probe_window_t probe_window;
     bot_interrupt_prefix_t interrupt_prefix;
     bool barge_reported;
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+    bot_speech_probe_t probe;
+    uint32_t probe_sequence, approved_probe;
+#endif
     uint32_t dma_frames;
     uint64_t capture_sequence;
     uint32_t gate_epoch;
@@ -128,7 +132,7 @@ struct bot_audio {
     uint32_t afe_speech_epoch;
     size_t afe_pending_samples; /* capture worker only; cleared with native rings */
     int64_t afe_fetch_wait_since_us;
-    int64_t raw_speech_until_us; /* raw-energy observation, never retained PCM */
+    bot_onset_energy_t onset; /* raw-energy observation, never retained PCM */
     uint32_t keyword_policy_epoch, controls_attempt_revision;
     bot_keyword_policy_t keyword_policy_commands;
     bool retry_afe_requested;
@@ -339,7 +343,7 @@ static void recover_afe(bot_audio_t *a)
     end_speech(a);
     a->afe_pending_samples = 0;
     a->afe_fetch_wait_since_us = 0;
-    a->raw_speech_until_us = 0;
+    a->onset = (bot_onset_energy_t){0};
     LOCK(a);
     if (reset == 1 && vad == 1) {
         a->status.afe_running = true;
@@ -655,7 +659,7 @@ static void capture_worker(void *context)
             bot_audio_keyword_reset(&a->afe.keyword);
             a->afe_pending_samples = 0;
             a->afe_fetch_wait_since_us = 0;
-            a->raw_speech_until_us = 0;
+            a->onset = (bot_onset_energy_t){0};
             end_speech(a);
             if (reset != 1 || vad_reset != 1)
                 afe_failed(a, ESP_FAIL, "Official AFE post-playback reset failed; local detector disabled");
@@ -679,7 +683,7 @@ static void capture_worker(void *context)
         if (read_time > a->status.read_max_us) a->status.read_max_us = read_time;
         UNLOCK(a);
         if (err != ESP_OK) {
-            a->raw_speech_until_us = 0;
+            a->onset = (bot_onset_energy_t){0};
             end_speech(a);
             bot_audio_keyword_reset(&a->afe.keyword);
             clear_start_buffer(a);
@@ -780,8 +784,16 @@ static void capture_worker(void *context)
         /* Only authorized, fence-cleared raw input can qualify a voice onset.
          * Hold energy briefly to align it with AFE's delayed VAD decision;
          * AGC-amplified noise or earlier playback cannot authorize an onset. */
-        if (capture_ready && bot_audio_pcm_speech_energy(a->mono_capture, a->capture_samples))
-            a->raw_speech_until_us = observed + ONSET_ENERGY_HOLD_US;
+        bot_pcm_level_t level = capture_ready ?
+            bot_audio_pcm_level(a->mono_capture, a->capture_samples) : BOT_PCM_QUIET;
+        a->onset.quiet_tail = bot_audio_tail_quiet(&a->onset.tail,
+            capture_ready && a->afe_speech && !interrupt_capture, level, a->capture_samples);
+        if (level == BOT_PCM_LOUD) {
+            bot_audio_observe_loud_block(&a->onset, observed, a->capture_samples);
+            if (!a->afe_speech && !interrupt_capture)
+                emit(a, (bot_audio_event_t){.kind=BOT_AUDIO_EVENT_ONSET_ENERGY,
+                    .observed_us=observed,.token=token});
+        }
         if (health_changed) {
             emit(a, (bot_audio_event_t){.kind = BOT_AUDIO_EVENT_HEALTH,
                 .observed_us = observed, .available = true, .reason = "Primary microphone capture available"});
@@ -872,7 +884,7 @@ static void apply_afe_fence(bot_audio_t *a)
     bot_audio_keyword_reset(&a->afe.keyword);
     a->afe_pending_samples = 0;
     a->afe_fetch_wait_since_us = 0;
-    a->raw_speech_until_us = 0;
+    a->onset = (bot_onset_energy_t){0};
     if (reset != 1 || vad_reset != 1) {
         xSemaphoreGive(a->feed_lock);
         afe_failed(a, ESP_FAIL, "Official AFE session reset failed; local detector disabled");
@@ -1014,15 +1026,28 @@ static bool capture_interrupt_frame(bot_audio_t *a, const afe_fetch_result_t *re
     return accepted;
 }
 
+#if CONFIG_BOT_AUDIO_AEC_BARGE_IN
+void bot_audio_confirm_probe(bot_audio_t *a, uint32_t playback, uint32_t probe)
+{
+    if (!a || !probe) return;
+    LOCK(a);
+    if (a->interrupt_id==playback && a->playback_requested && !a->playback_cancelled)
+        a->approved_probe=probe;
+    UNLOCK(a);
+}
+#endif
+
 static void consider_barge_in(bot_audio_t *a, const afe_fetch_result_t *result,
                               uint32_t epoch, int64_t now)
 {
 #if CONFIG_BOT_AUDIO_AEC_BARGE_IN
     LOCK(a);
     uint32_t playback=a->status.playback_id;
+    uint32_t approved=a->approved_probe;
+    uint32_t generation=a->interrupt_generation;
     bot_audio_token_t token=a->playback_token;
     bool allowed=!a->incomplete_input.blocked && a->interrupt_id==playback && !a->interrupt_accepted &&
-        (a->interrupt_buffer.count || a->interrupt_lost) && a->run && a->capture_good && a->status.afe_running && a->afe.reference_input &&
+        a->interrupt_buffer.count && !a->interrupt_lost && a->run && a->capture_good && a->status.afe_running && a->afe.reference_input &&
         a->status.playback_reference_valid && a->reference_gate.seen_us && now-a->reference_gate.seen_us<=200000 &&
         a->status.session_open && a->playback_requested && !a->playback_cancelled &&
         a->status.playback_running && a->status.playback_source==BOT_AUDIO_PLAYBACK_SESSION &&
@@ -1039,15 +1064,35 @@ static void consider_barge_in(bot_audio_t *a, const afe_fetch_result_t *result,
     }
     if (playback!=a->barge_playback_id) {
         a->barge_playback_id=playback;a->barge_gate=(bot_barge_gate_t){0};
+        a->probe_window=(bot_probe_window_t){0};
         LOCK(a);a->barge_reported=false;UNLOCK(a);
     }
     size_t count=result->data_size>0 && result->data_size%sizeof(int16_t)==0 ?
         (size_t)result->data_size/sizeof(int16_t):0;
     if (a->barge_reported) return;
-    if (!bot_barge_gate_step(&a->barge_gate,allowed && count==a->afe.fetch_samples,
-        result->vad_state==VAD_SPEECH,result->data,count)) return;
+    bool candidate=bot_barge_gate_step(&a->barge_gate,allowed && count==a->afe.fetch_samples,
+        result->vad_state==VAD_SPEECH,result->data,count);
+    bool eligible=allowed && count==a->afe.fetch_samples && a->interrupt_buffer.head==0 &&
+        generation==a->interrupt_owner_generation && a->probe.playback!=playback;
+    size_t samples=0;
+    if (eligible) {
+        for (size_t i=0;i<a->interrupt_buffer.count;i++)
+            samples+=a->interrupt_buffer.frames[i].sample_count;
+    }
+    if (bot_probe_ready(&a->probe_window,eligible,a->interrupt_protect_us,now,samples,
+                        result->vad_state==VAD_SPEECH,candidate) && a->config.on_probe) {
+        ESP_LOGI(TAG,"Speech probe candidate playback=%lu samples=%u strong=%d",
+                 (unsigned long)playback,(unsigned)samples,a->probe_window.strong);
+        if (!++a->probe_sequence) ++a->probe_sequence;
+        a->probe=(bot_speech_probe_t){a->probe_sequence,playback,generation,a->interrupt_protect_us,now};
+        a->config.on_probe(token,playback,a->probe.id,a->interrupt_buffer.frames,a->interrupt_buffer.count);
+        return;
+    }
+    if (!bot_probe_approved(a->probe,approved,playback,generation,a->interrupt_protect_us,now,
+                            allowed && count==a->afe.fetch_samples)) return;
     LOCK(a);
-    allowed=a->playback_requested && !a->playback_cancelled && a->status.playback_id==playback &&
+    allowed=a->interrupt_generation==generation && a->interrupt_id==playback &&
+        a->playback_requested && !a->playback_cancelled && a->status.playback_id==playback &&
         a->status.playback_reference_valid && a->status.session_open && same_token(&a->session,&token) &&
         epoch==a->gate_epoch;
     if (allowed) a->status.barge_in_detections++;
@@ -1055,7 +1100,7 @@ static void consider_barge_in(bot_audio_t *a, const afe_fetch_result_t *result,
     if (allowed) {
         LOCK(a); a->barge_reported=true; UNLOCK(a);
         emit(a,(bot_audio_event_t){.kind=BOT_AUDIO_EVENT_BARGE_IN,.token=token,
-            .observed_us=now,.playback_id=playback,.echo_safe=true});
+            .observed_us=now,.playback_id=playback,.echo_safe=true,.speech_confirmed=true});
     }
 #else
     (void)a;(void)result;(void)epoch;(void)now;
@@ -1094,7 +1139,7 @@ static bool fetch_frame(bot_audio_t *a)
         !a->status.rx_discard_frames && !echo_blocked_locked(a,now) &&
         a->afe_pending_samples<=a->afe.fetch_samples*2;
     bot_incomplete_input_step(&a->incomplete_input,now,fresh_quiet,
-        result->vad_state==VAD_SPEECH,now<=a->raw_speech_until_us,
+        result->vad_state==VAD_SPEECH,now<=a->onset.raw_until_us,
         complete_frame ? a->afe.fetch_samples : 0);
     UNLOCK(a);
     const bool interrupt_capture = capture_interrupt_frame(a,result,now);
@@ -1232,7 +1277,8 @@ static bool fetch_frame(bot_audio_t *a)
     }
     if (!vad_allowed) return true;
     bool next_speech = bot_audio_speech_frame(result->vad_state == VAD_SPEECH,
-        now <= a->raw_speech_until_us, require_onset_energy, a->afe_speech);
+        now <= a->onset.qualified_until_us, require_onset_energy, a->afe_speech,
+        a->onset.quiet_tail);
     if (next_speech != a->afe_speech) {
         a->afe_speech = next_speech;
         if (next_speech) a->afe_speech_token = token;
@@ -1332,7 +1378,6 @@ static void playback_worker(void *context)
         bot_playback_purpose_t purpose = a->status.playback_purpose;
         bool managed = a->status.presentation_managed;
         bot_audio_token_t token = a->playback_token;
-        int64_t queued_at = a->last_queued_us;
         UNLOCK(a);
         if (!run && !requested) break;
         if (!requested) {
@@ -1344,7 +1389,15 @@ static void playback_worker(void *context)
             continue;
         }
         if (xQueueReceive(a->output_queue, &frame, pdMS_TO_TICKS(20)) != pdTRUE) {
-            if (esp_timer_get_time() - queued_at > PLAYBACK_STARVE_US) {
+            /* Stop or a successful enqueue may race the end of this poll. */
+            LOCK(a);
+            bool still_waiting = a->run && a->playback_requested && !a->playback_cancelled &&
+                                 a->status.playback_id == id;
+            int64_t queued_at = a->last_queued_us;
+            UNLOCK(a);
+            if (!still_waiting) continue;
+            if (bot_playback_starved(source == BOT_AUDIO_PLAYBACK_SESSION, started,
+                                     esp_timer_get_time() - queued_at)) {
                 finish_playback(a, id, token, BOT_AUDIO_EVENT_PLAYBACK_FAILED, ESP_ERR_TIMEOUT);
             } else if (started) {
                 LOCK(a);
@@ -1662,7 +1715,7 @@ open_codec:
     a->afe_speech_epoch = 0;
     a->afe_pending_samples = 0;
     a->afe_fetch_wait_since_us = 0;
-    a->raw_speech_until_us = 0;
+    a->onset = (bot_onset_energy_t){0};
     if (err == ESP_OK) {
         xEventGroupClearBits(a->exits, PLAYBACK_EXIT);
         if (xTaskCreate(playback_worker, "bot_audio_out", 6144, a,
