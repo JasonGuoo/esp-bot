@@ -304,12 +304,21 @@ impl Store {
         let mut stmt=db.prepare("SELECT id,kind,content,sources_json,evidence,created_at_ms,assertion_kind,confirmed,subject_ids_json,topic_id,source_ref FROM household_derived WHERE valid=1 AND private_profile_id IS NULL AND (?1=0 OR allow_cloud=1) ORDER BY created_at_ms DESC LIMIT 300").map_err(db_error)?;
         let rows=stmt.query_map([allow_cloud],|r|{
             let sources=parse(r.get(3)?);
+            // A retry or re-index can finish days after the conversation.
+            // Use the latest cited turn, including for multi-source items.
+            let occurred=sources.as_array().into_iter().flatten()
+                .filter_map(|s|s["occurred_at_ms"].as_i64()).max()
+                .unwrap_or(r.get::<_,i64>(5)?);
             let retained=sources.as_array().into_iter().flatten().any(|source|source["source_expired"].as_bool()==Some(true));
-            Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"content":r.get::<_,String>(2)?,"sources":sources,"source_ref":if retained{Some(r.get::<_,String>(10)?)}else{None},"evidence":r.get::<_,Option<String>>(4)?,"at_ms":r.get::<_,i64>(5)?,"assertion_kind":r.get::<_,String>(6)?,"human_confirmed":r.get::<_,bool>(7)?,"subject_entity_ids":parse(r.get(8)?),"topic_id":r.get::<_,Option<String>>(9)?}))
+            Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"content":r.get::<_,String>(2)?,"sources":sources,"source_ref":if retained{Some(r.get::<_,String>(10)?)}else{None},"evidence":r.get::<_,Option<String>>(4)?,"at_ms":occurred,"assertion_kind":r.get::<_,String>(6)?,"human_confirmed":r.get::<_,bool>(7)?,"subject_entity_ids":parse(r.get(8)?),"topic_id":r.get::<_,Option<String>>(9)?}))
         }).map_err(db_error)?;
         let mut items=rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
         let terms=terms(query);
-        items.sort_by_key(|v|std::cmp::Reverse(terms.iter().filter(|term|v["content"].as_str().unwrap_or("").to_lowercase().contains(term.as_str())).count()));
+        items.sort_by_cached_key(|v|{
+            let content=v["content"].as_str().unwrap_or("").to_lowercase();
+            let matches=terms.iter().filter(|term|content.contains(term.as_str())).count();
+            std::cmp::Reverse((matches,v["at_ms"].as_i64()))
+        });
         items.truncate(self.config.context_max_items);
         Ok(items)
     }

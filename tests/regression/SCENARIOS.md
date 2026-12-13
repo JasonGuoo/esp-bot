@@ -89,7 +89,8 @@
 | MEM-02 / macOS | 在资料和声音组输入妈妈/Dad、辱骂、全角变体和真实名字 | 共享校验在写库前拒绝不合规名；真实名字可用，旧不合规名不作称呼 | automated |
 | MEM-03 / macOS | 尚未登记的同一声音多次出现，用户在 App 确认命名 | 匿名组可复用；带来源的过去和未来轮次修订，不凭称呼重放工具 | automated |
 | MEM-04 / macOS | 忘掉这次激活，再重启；另一段对话仍保留 | 只撤对应来源与派生内容，未遗忘会话不丢；后台旧作业不能写回来 | automated |
-| MEM-05 / macOS | 跨家庭日开始聊天、关闭留存、数据过期但尚未清扫 | 时区日记录与昨天摘要正确；读取不泄露到期或不保留的轮次 | automated |
+| MEM-05 / macOS | 跨家庭日开始聊天，旧记录晚于改口才整理，或原文过期、关闭留存 | 按家庭时区区分今天和昨天，同等相关时优先最近的原话。到期或不保留的轮次不出现在近期记录里 | automated |
+| MEM-LIVE-01 / 真实Luna/macOS | 昨天的游戏偏好今天才整理，换全新模型线程追问，随后在隔离库遗忘再问 | 不使用今日原文或昨日小结也能说出信物，遗忘后全新会话不再说出它 | acceptance |
 | MEM-06 / macOS | 模型写了整段故事，但只播出前半；接着追问 | 对话上下文只声称有真实回执的完整语句已听见，生成归档单独保存 | automated |
 
 ## 图文、教学与声音
@@ -348,7 +349,8 @@
 - **MEM-02**：`server:memory::names::tests::role_words_and_common_offensive_variants_are_rejected_without_rewriting_real_names`；`server:memory::store::background_tests::profile_names_are_validated_before_any_write_and_keep_a_policy_receipt`；`server:memory::voice_album::tests::voice_group_names_share_the_profile_policy_and_legacy_names_are_not_spoken`；`tla:macos/NameAdmission`
 - **MEM-03**：`server:memory::voice_album::tests::discovers_without_enrollment_and_names_past_and_future_turns`
 - **MEM-04**：`server:memory::store::background_tests::forgetting_one_activation_preserves_another_after_reopen`；`server:memory::store::background_tests::grounded_memories_stay_unattributed_and_forgotten_jobs_cannot_return`
-- **MEM-05**：`server:memory::store::background_tests::first_turn_of_a_day_gets_a_short_summary_of_the_previous_day`；`server:memory::store::background_tests::recent_context_hides_expired_or_unretained_turns_without_a_purge`
+- **MEM-05**：`server:memory::store::background_tests::first_turn_of_a_day_gets_a_short_summary_of_the_previous_day`；`server:memory::store::background_tests::late_organization_does_not_make_an_old_rule_new`；`server:brain::memory_text::tests::memory_dates_follow_household_midnight`；`server:memory::store::background_tests::recent_context_hides_expired_or_unretained_turns_without_a_purge`
+- **MEM-LIVE-01**：运行 ./tools/sim-bot memory，使用本机 MLX 和真实 Luna，仅发送虚构资料
 - **MEM-06**：`server:memory::store::background_tests::voice_context_uses_only_completed_speech_and_preserves_the_generated_archive`；`tla:protocol/Supplement`
 - **MED-01**：`server:brain::teaching_visuals::tests::local_templates_use_exact_current_parameters_and_respect_opt_out`；`python:test_media_regression.MediaRegression.test_fraction_zero_full_and_number_line_negative_bounds`
 - **MED-02**：`server:brain::teaching_visuals::tests::the_svm_example_keeps_point_identity_and_freezes_all_four_frame_gates`；`python:test_teaching_media.TeachingMediaTests.test_mapping_plane_kernel_and_classification_share_one_scene`；`python:test_teaching_media.TeachingMediaTests.test_actual_renderer_has_four_bounded_frames_and_frozen_semantics`；`tla:protocol/TurnPlayback`

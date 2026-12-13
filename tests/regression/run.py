@@ -36,6 +36,7 @@ def steps(python):
         dict(id="server", argv=[*cargo, SERVER, "--lib", "--", "--test-threads=4"], timeout=600, kind="rust", allowed_skips=[
             "brain::gateway::interruption::tests::installed_chinese_interruption",
             "brain::gateway::tests::simulator::dialogue::silent_luna_conversation",
+            "brain::gateway::tests::simulator::dialogue::silent_household_recall",
             "brain::persona::input_tests::live_hearing_provenance_dialogue", "brain::luna_tools::tests::live_luna_semantic_tools", "harness::direct::tests::live_direct_endpoints_and_chat_paths", "harness::direct::tests::live_opencode_uses_private_provider_url", "memory::store::background_tests::context_read_cost",
             *["brain::gateway::tests::simulator::child_dialogues::live_" + scene for scene in
               ("family_moon_ferry", "family_quiet_radio", "family_sock_detective", "family_puddle_kitchen",

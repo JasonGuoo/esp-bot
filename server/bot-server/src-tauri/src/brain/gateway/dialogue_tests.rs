@@ -157,6 +157,123 @@ async fn live_context_survives_followup_but_not_close() {
     .expect("silent dialogue timeout");
 }
 
+#[tokio::test]
+#[ignore = "local MLX and real Luna, isolated synthetic data: tools/sim-bot memory"]
+async fn silent_household_recall() {
+    use crate::memory::JournalInput;
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("Xiaodai_Server");
+    let mut rig = Rig::configured("codex-only", true, Some(&home)).await;
+    let store = &rig.brain.memory;
+    store
+        .update_household_settings(&json!({
+            "history_enabled":true, "allow_cloud":true, "timezone":"Australia/Perth"
+        }))
+        .unwrap();
+    let now = crate::time::now_ms() as i64;
+    let yesterday = now - 86_400_000;
+    let seed = |id: &str, at, text: &str| {
+        let receipt = store
+            .journal_input(&JournalInput {
+                turn_id: id.into(),
+                activation_id: id.into(),
+                utterance_id: None,
+                text: text.into(),
+                occurred_at_ms: at,
+                input_kind: "text".into(),
+                speaker_person_id: None,
+                private_profile_id: None,
+                allow_cloud: true,
+                metadata: json!({}),
+            })
+            .unwrap();
+        store
+            .journal_finish(id, "completed", None, json!({}))
+            .unwrap();
+        receipt.daily_conversation_id
+    };
+    let old = seed(
+        "seed",
+        yesterday,
+        "我们家的纸船游戏叫苔灯驿站，开局信物是蓝瓷纽扣。",
+    );
+    let worker = tokio::spawn(crate::brain::memory_worker::run(Arc::downgrade(&rig.brain)));
+    let marker = "蓝瓷纽扣";
+    let note = timeout(Duration::from_secs(200), async {
+        loop {
+            if let Some(note) = store
+                .household_context_items("苔灯驿站", true)
+                .unwrap()
+                .into_iter()
+                .find(|item| item["content"].as_str().unwrap().contains(marker))
+            {
+                break note;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("MLX did not produce a grounded note");
+    worker.abort();
+    let _ = worker.await;
+    assert_eq!(note["at_ms"], yesterday);
+    println!("MLX {}", note["content"]);
+    // Consume today's first turn so even the previous-day summary is excluded.
+    let today = seed("greeting", now, "早安。");
+    assert_ne!(today, old);
+    assert!(!store
+        .household_recent_context(&today, true)
+        .unwrap()
+        .to_string()
+        .contains(marker));
+    let (mut token, activation) = rig.open_chat(true).await;
+    let q = "苔灯驿站的开局信物是什么？不记得就直接说不知道。";
+    let codex = rig.brain.fast.core().codex().clone();
+    for id in ["recall", "forgotten"] {
+        codex.reset_thread(false).await;
+        let (_, answer) = timeout(Duration::from_secs(70), async {
+            rig.ask(id, q, &token).await;
+            rig.complete_answer(id, &token, None, true).await
+        })
+        .await
+        .expect("Luna response deadline");
+        assert_eq!(
+            rig.brain.fast.status()["last_turn"]["winner_engine"],
+            "codex"
+        );
+        assert!(rig
+            .brain
+            .memory
+            .household_previous_day_summary(&today, true)
+            .unwrap()
+            .is_none());
+        println!("LUNA {id} {answer}");
+        assert!(!answer.trim().is_empty());
+        assert_eq!(answer.contains(marker), id == "recall", "{answer}");
+        if id == "recall" {
+            // The host clock does not advance while waiting for real inference.
+            rig.event("tick 2200").await;
+            token = reopen(&mut rig, &token).await;
+            // The answer itself also contains the marker. Remove both sources.
+            rig.brain.memory.forget_conversation(&activation).unwrap();
+            rig.brain.memory.forget_conversation("seed").unwrap();
+            assert!(!rig
+                .brain
+                .memory
+                .household_recent_context(&today, true)
+                .unwrap()
+                .to_string()
+                .contains(marker));
+            assert!(rig
+                .brain
+                .memory
+                .household_context_items(q, true)
+                .unwrap()
+                .is_empty());
+        }
+    }
+    rig.finish().await;
+}
+
 // Real inference, no audio negotiation, ASR, TTS, pairing, or production history.
 // Only the question is sent. Review tone and the model's own contribution manually, without rewarding a particular joke or sentence.
 #[tokio::test]

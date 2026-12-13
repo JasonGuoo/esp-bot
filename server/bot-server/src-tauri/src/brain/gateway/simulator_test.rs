@@ -57,6 +57,9 @@ impl Rig {
         Self::with_followup(mode, true).await
     }
     async fn with_followup(mode: &str, automatic_followup: bool) -> Self {
+        Self::configured(mode, automatic_followup, None).await
+    }
+    async fn configured(mode: &str, automatic_followup: bool, memory_home: Option<&std::path::Path>) -> Self {
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let mut child = tokio::process::Command::new(repo.join("tools/sim-bot"))
             .arg("shell")
@@ -89,8 +92,19 @@ impl Rig {
         config.gateway.bind = "127.0.0.1:0".into();
         config.gateway.certificate_pem = Some(tls.join("gateway-cert.pem"));
         config.gateway.private_key_pem = Some(tls.join("gateway-key.pem"));
+        // Only the opt-in memory test borrows installed weights and Python.
+        // Configuration, SQLite, TLS and the model session remain isolated.
+        let worker = memory_home.map(|home| {
+            let python = home.join("engines/rma-python/bin/python");
+            let model = home.join("models/memory-qwen3-4b");
+            assert!(python.is_file() && model.join("model.safetensors").is_file());
+            config.models.rma_qwen_python = Some(python);
+            std::fs::create_dir_all(scratch.0.join("models")).unwrap();
+            std::os::unix::fs::symlink(model, scratch.0.join("models/memory-qwen3-4b")).unwrap();
+            repo.join("server/bot-server/local-models/worker.py")
+        });
         crate::brain::settings::save(&scratch.0, &config).unwrap();
-        let brain = Brain::new(scratch.0.clone(), None, Arc::new(|_| {})).unwrap();
+        let brain = Brain::new(scratch.0.clone(), worker, Arc::new(|_| {})).unwrap();
         *brain.gateway.lock().await =
             Some(crate::brain::gateway::start(brain.clone()).await.unwrap());
         brain

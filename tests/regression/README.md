@@ -2,7 +2,7 @@
 
 这是每次新增功能、修复缺陷完成后的**本机自动回归门禁**。先跑改动对应的定向测试，再跑本入口。它复用正式实现、已有 C/Rust 测试和 TLA+ runner，并补充 Python 媒体/工作进程与 TypeScript 控制台用例；不运行 GitHub CI。
 
-[完整场景清单](SCENARIOS.md)按用户情境列出操作、预期、责任端、精确测试名和孪生。当前 139 个场景：107 个可离线自动执行，30 个实物/真实模型验收或尚未完成的能力，2 个明确暂缓项。清单完整列出本轮已知产品范围，**不表示所有功能已实现或所有风险已覆盖**。#38 仍暂缓；#31 和 #36 的剩余流程以 GAP-01～04 明列。
+[完整场景清单](SCENARIOS.md)按用户情境列出操作、预期、责任端、精确测试名和孪生。当前共有 141 个场景，其中 108 个可离线自动执行，31 个需独立验收或尚未完成，2 个明确暂缓。清单完整列出本轮已知产品范围，**不表示所有功能已实现或所有风险已覆盖**。#38 仍暂缓；#31 和 #36 的剩余流程以 GAP-01～04 明列。
 
 ## 每次功能和修复完成后运行
 
@@ -21,13 +21,19 @@
 | core | vendored xiaodai-core 的全部 Rust 单测、HTTP/RPC 替身集成 | 构建产物统一放 bot-server target，不污染 vendored 源码 |
 | python | 系统 TTS 实际合成、重采样、实际 Pillow 渲染/数值验证、媒体准入、实际 worker JSONL 子进程，以及临时 SQLite / venv 的数据目录迁移 | 使用已安装的本机 model Python；不安装/下载模型，不开麦克风 |
 | console | Node 原生 test + 当前 TypeScript 编译器加载正式 presenter | 显示回执、未知时长、模型就绪和名字错误；不是 GUI 交互验收 |
-| tla | 所有已登记的 TLC 模型及各自 `checks.sh` 实现回归 | 当前 27 个；模型有有限边界，不替代上面实际代码，更不替代实物 |
+| tla | 所有已登记的 TLC 模型及各自 `checks.sh` 实现回归 | 当前 28 个，模型检查、实现回归和实物验收分别记录 |
 | console-build | 本地 `tsc --noEmit && vite build` | 构建证据独立于功能证据 |
 | idf-build | `./firmware/idf.sh build`，真实项目 ESP-IDF / ESP32-S31 配置 | 只构建，不烧录，不改变 NVS/模型分区 |
 
 TLA 的 `checks.sh` 会复跑它链接的少量 C/Rust 用例，保留原有独立运行契约。默认 Rust 并发数为 4，套件组之间串行；不与模型基准、烧录或另一轮构建争用环境。
 
 ## 环境与报告
+
+单独运行 `./tools/sim-bot memory` 复核 MEM-LIVE-01。需要 Mac 已安装的
+`~/Xiaodai_Server/engines/rma-python/bin/python`、`models/memory-qwen3-4b`
+和可用的 Luna 登录。它使用独立配置、数据库和回环设备，向远端发送虚构的游戏资料。
+检查 MLX 提取的来源、Luna 召回和遗忘后再次追问的实答。自动检查只看目标词是否出现，
+仍需人工核对语义，尤其是遗忘后有没有编造其他答案。
 
 使用仓库已经配置的 Mac、ESP-IDF v6.1、ESP-SR、Node/TypeScript、Cargo 缓存和 Java。脚本默认 `DEVELOPER_DIR=/Library/Developer/CommandLineTools`。TLC 复用现有固定版本及 SHA-256 校验缓存；缺缓存时原 runner 从官方发行包下载。其他依赖由开发者预先安装，门禁不自动安装。
 

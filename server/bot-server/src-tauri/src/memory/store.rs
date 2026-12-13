@@ -924,6 +924,50 @@ mod background_tests {
     }
 
     #[test]
+    fn late_organization_does_not_make_an_old_rule_new() {
+        use crate::memory::{HouseholdExtraction, JournalInput};
+        let dir = std::env::temp_dir().join(format!("xiaodai-order-{}", Uuid::new_v4()));
+        let store = Store::open(dir.clone(), MemoryConfig::default()).unwrap();
+        store.update_household_settings(&json!({"history_enabled":true,"allow_cloud":true})).unwrap();
+        let now = now_ms();
+        let new = "苔灯驿站改用蓝瓷纽扣";
+        let old = "苔灯驿站用黄铜橡果";
+        for (id, at, text, cloud) in [
+            ("latest", now - 86_400_000, new, true),
+            ("delayed", now - 172_800_000, old, true),
+            ("local", now, "苔灯驿站本地记录", false),
+        ] {
+            let source = store.journal_input(&JournalInput {
+                turn_id:id.into(), activation_id:format!("visit-{id}"), utterance_id:None,
+                text:text.into(), occurred_at_ms:at, input_kind:"text".into(),
+                speaker_person_id:None, private_profile_id:None, allow_cloud:cloud, metadata:json!({}),
+            }).unwrap();
+            store.journal_finish(id,"completed",None,json!({})).unwrap();
+            store.connection().unwrap().execute("UPDATE household_jobs SET available_at_ms=0 WHERE kind='organize'",[]).unwrap();
+            let job = store.next_household_job(false).unwrap().unwrap();
+            let result: HouseholdExtraction = serde_json::from_value(json!({"items":[{
+                "kind":"fact","content":text,"subject_entity_ids":[],
+                "sources":[{"conversation_turn_id":source.conversation_turn_id,
+                    "source_revision":source.source_revision,"quote":text}]
+            }]})).unwrap();
+            assert!(store.complete_household_job(&job,&result).unwrap());
+        }
+        let items = store.household_context_items("苔灯驿站", true).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["content"], new);
+        assert_eq!(items[0]["at_ms"], now - 86_400_000);
+        assert_eq!(items[1]["content"], old);
+        assert_eq!(store.household_context_items("黄铜橡果", true).unwrap()[0]["content"], old);
+        assert_eq!(store.household_context_items("苔灯驿站", false).unwrap().len(), 3);
+        store.forget_conversation("visit-latest").unwrap();
+        let left = store.household_context_items("苔灯驿站", true).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0]["content"], old);
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn first_turn_of_a_day_gets_a_short_summary_of_the_previous_day() {
         use crate::memory::{HouseholdExtraction, JournalInput};
         let dir = std::env::temp_dir().join(format!("xiaodai-yesterday-{}", Uuid::new_v4()));

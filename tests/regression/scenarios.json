@@ -1154,8 +1154,8 @@
   {
     "id": "MEM-05",
     "area": "身份、家庭记录与隐私",
-    "scenario": "跨家庭日开始聊天、关闭留存、数据过期但尚未清扫",
-    "expected": "时区日记录与昨天摘要正确；读取不泄露到期或不保留的轮次",
+    "scenario": "跨家庭日开始聊天，旧记录晚于改口才整理，或原文过期、关闭留存",
+    "expected": "按家庭时区区分今天和昨天，同等相关时优先最近的原话。到期或不保留的轮次不出现在近期记录里",
     "owner": "macOS",
     "mode": "automated",
     "evidence": [
@@ -1165,9 +1165,28 @@
       ],
       [
         "server",
+        "memory::store::background_tests::late_organization_does_not_make_an_old_rule_new"
+      ],
+      [
+        "server",
+        "brain::memory_text::tests::memory_dates_follow_household_midnight"
+      ],
+      [
+        "server",
         "memory::store::background_tests::recent_context_hides_expired_or_unretained_turns_without_a_purge"
       ]
     ],
+    "twins": []
+  },
+  {
+    "id": "MEM-LIVE-01",
+    "area": "身份、家庭记录与隐私",
+    "scenario": "昨天的游戏偏好今天才整理，换全新模型线程追问，随后在隔离库遗忘再问",
+    "expected": "不使用今日原文或昨日小结也能说出信物，遗忘后全新会话不再说出它",
+    "owner": "真实Luna/macOS",
+    "mode": "acceptance",
+    "reason": "运行 ./tools/sim-bot memory，使用本机 MLX 和真实 Luna，仅发送虚构资料",
+    "evidence": [],
     "twins": []
   },
   {

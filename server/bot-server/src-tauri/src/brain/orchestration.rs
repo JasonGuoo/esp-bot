@@ -202,7 +202,8 @@ impl Brain {
         let legacy=self.memory.context(memory::ContextRequest {profile_id:input.profile_id.clone(),profile_confirmed:trusted_console&&input.profile_id.is_some(),
             destination:memory::ContextDestination::Cloud,query:transcript.clone(),include_household:true})?;
         let family_items=self.memory.household_context_items(&transcript,true)?;
-        let mut family=memory_text::bullets(&family_items,crate::time::now_ms() as i64,MEMORY_NOTE_CHARS);
+        let zone=settings["timezone"].as_str().and_then(|z|z.parse::<chrono_tz::Tz>().ok()).unwrap_or(chrono_tz::Tz::UTC);
+        let mut family=memory_text::bullets(&family_items,source.occurred_at_ms,zone,MEMORY_NOTE_CHARS);
         // The first turn of a household day brings a short summary of the previous one.
         // Every core turn is inside an engaged session, so dated memories may be mentioned.
         if input.profile_id.is_none() {
@@ -305,7 +306,6 @@ impl Brain {
         let route=if local_action.is_some(){Err("host_query")}else{self.fast.route(&transcript,input.profile_id.is_some(),pending_fill)};
         match route {
             Ok(())=>{
-                let zone=settings["timezone"].as_str().and_then(|z|z.parse::<chrono_tz::Tz>().ok()).unwrap_or(chrono_tz::Tz::UTC);
                 let local=chrono::DateTime::from_timestamp_millis(crate::time::now_ms() as i64).unwrap_or_default().with_timezone(&zone);
                 let now=local.format("%Y-%m-%d %H:%M %A").to_string();
                 let evening={use chrono::Timelike; let hour=local.hour(); !(6..21).contains(&hour)};

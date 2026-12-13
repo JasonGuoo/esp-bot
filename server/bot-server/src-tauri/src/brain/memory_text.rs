@@ -3,9 +3,16 @@
 
 use serde_json::Value;
 
-/// "3 天前", "上周"… relative to `now_ms`, in whole calendar-free units.
-pub fn relative_time(at_ms: i64, now_ms: i64) -> &'static str {
-    let days = (now_ms - at_ms).max(0) / 86_400_000;
+/// Match the household journal's midnight, including short and long DST days.
+fn relative_time(at_ms: i64, now_ms: i64, zone: chrono_tz::Tz) -> &'static str {
+    use chrono::Offset;
+    let date = |ms| {
+        let utc = chrono::DateTime::from_timestamp_millis(ms)?;
+        let offset = utc.with_timezone(&zone).offset().fix();
+        Some(utc.naive_utc().checked_add_offset(offset)?.date())
+    };
+    let (Some(at), Some(today)) = (date(at_ms), date(now_ms)) else { return "时间未知" };
+    let days = today.signed_duration_since(at).num_days().max(0);
     match days { 0 => "今天", 1 => "昨天", 2..=6 => "这几天", 7..=13 => "上周", 14..=30 => "这个月", 31..=62 => "上个月", _ => "更早" }
 }
 
@@ -17,13 +24,13 @@ fn provenance(item: &Value) -> &'static str {
 }
 
 /// One bullet per item, e.g. "- 妈妈喜欢芒果（上周，自述）", trimmed on whole items.
-pub fn bullets(items: &[Value], now_ms: i64, limit_chars: usize) -> String {
+pub fn bullets(items: &[Value], now_ms: i64, zone: chrono_tz::Tz, limit_chars: usize) -> String {
     let mut text = String::new();
     let mut used = 0;
     for item in items {
         let Some(content) = item["content"].as_str().map(str::trim).filter(|c| !c.is_empty()) else { continue };
         let at = item["at_ms"].as_i64().unwrap_or(now_ms);
-        let line = format!("- {content}（{}，{}）\n", relative_time(at, now_ms), provenance(item));
+        let line = format!("- {content}（{}，{}）\n", relative_time(at, now_ms, zone), provenance(item));
         let size = line.chars().count();
         if used + size > limit_chars { break; }
         used += size;
@@ -48,6 +55,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn memory_dates_follow_household_midnight() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-13T00:01:00+08:00").unwrap().timestamp_millis();
+        let perth = chrono_tz::Australia::Perth;
+        assert_eq!(relative_time(now - 120_000, now, perth), "昨天");
+        assert_eq!(relative_time(now - 120_000, now, chrono_tz::UTC), "今天");
+        assert_eq!(relative_time(now - 60_000, now, perth), "今天");
+        assert_eq!(relative_time(i64::MAX, now, perth), "时间未知");
+        assert_eq!(relative_time(chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp_millis(), now, perth), "时间未知");
+    }
+
+    #[test]
     fn memory_is_natural_bullets_trimmed_on_whole_items() {
         let now = 100 * 86_400_000;
         let items = vec![
@@ -56,13 +74,13 @@ mod tests {
             json!({"content":"   "}),
             json!({"content":"爸爸周六要出差很久很久很久很久","at_ms":now,"assertion_kind":"observed"}),
         ];
-        let text = bullets(&items, now, 40);
+        let text = bullets(&items, now, chrono_tz::UTC, 40);
         assert!(text.contains("- 妈妈喜欢芒果（上周，自述）\n"));
         assert!(text.contains("- 小林在学游泳（今天，家人确认）\n"));
         assert!(!text.contains("爸爸"), "an item that does not fit is dropped whole, never cut");
         assert!(!text.contains('{') && !text.contains("conversation_turn_id"), "no raw JSON");
-        assert_eq!(bullets(&[], now, 100), "");
-        assert_eq!(relative_time(now - 40 * 86_400_000, now), "上个月");
+        assert_eq!(bullets(&[], now, chrono_tz::UTC, 100), "");
+        assert_eq!(relative_time(now - 40 * 86_400_000, now, chrono_tz::UTC), "上个月");
     }
 
     #[test]

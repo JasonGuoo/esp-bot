@@ -7,6 +7,9 @@ case "${1:-demo}" in
     demo)
         exec cargo test --offline --locked --manifest-path "$repo/server/bot-server/src-tauri/Cargo.toml" --lib \
           brain::gateway::tests::simulator::host_bot_completes_clock_turn_and_rejects_late_reply -- --exact --nocapture ;;
+    memory)
+        exec cargo test --offline --locked --manifest-path "$repo/server/bot-server/src-tauri/Cargo.toml" --lib \
+          brain::gateway::tests::simulator::dialogue::silent_household_recall -- --ignored --exact --nocapture ;;
     conversation)
         exec cargo test --offline --locked --manifest-path "$repo/server/bot-server/src-tauri/Cargo.toml" --lib \
           brain::gateway::tests::simulator::dialogue::silent_luna_conversation -- --ignored --exact --nocapture ;;
@@ -52,10 +55,11 @@ case "${1:-demo}" in
     runtime) exec "$repo/firmware/components/bot_runtime/tests/run-host-macos.sh" runtime ;;
     shell) exec "$repo/firmware/components/bot_runtime/tests/run-host-macos.sh" simulator ;;
     -h|--help) cat <<'HELP'
-tools/sim-bot [demo|shell|responsive|conversation|children|subjects|hearing|intents|runtime|gateway]
+tools/sim-bot [demo|shell|responsive|conversation|memory|children|subjects|hearing|intents|runtime|gateway]
   demo   Run the firmware + authenticated loopback gateway clock scenario.
   shell  Enter one event per line, or redirect a script on stdin. EOF exits.
   conversation   Real Luna, synthetic multi-turn text over loopback WSS, no sound.
+  memory   Local MLX and real Luna, synthetic prior-day recall and forgetting in an isolated store.
   responsive   Replay the #36 slow supplement, stop and background chat scenarios.
   children   Run four synthetic family conversations with the real Luna model; save transcripts for review.
   subjects  Run eight school-subject conversations with the real Luna model.
