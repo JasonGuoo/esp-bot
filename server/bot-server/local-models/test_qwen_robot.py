@@ -21,6 +21,23 @@ def chunk(audio=None, rate=24000, tokens=5):
 
 
 class RobotTests(unittest.TestCase):
+    def test_incremental_effect(self):
+        from qwen_robot import incremental_effect
+        blocks, produced = [], []
+        def source():
+            for i in range(10):
+                produced.append(i)
+                yield chunk()
+        wav = incremental_effect(source(), lambda _: None, 180,
+                                 lambda b: blocks.append((len(produced), b)))
+        self.assertLess(blocks[0][0], 10)
+        pcm, frames = pcm_from_wav(wav, 120)
+        self.assertEqual(b"".join(b for _, b in blocks), pcm)
+        self.assertTrue(77000 < frames < 83000)
+        for bad in (chunk(rate=8000), chunk(tokens=1400), chunk(np.array([np.nan]))):
+            with self.assertRaises(ServiceError):
+                incremental_effect([chunk(), bad], lambda _: None, 180, lambda _: None)
+
     def test_corrupt_weights_are_rejected_before_upstream_model_load(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "model.safetensors").write_bytes(b"corrupt model")

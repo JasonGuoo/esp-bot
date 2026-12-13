@@ -6,6 +6,7 @@ pub mod scene;
 pub mod credentials;
 pub mod media;
 mod plain_audio;
+mod voice_pipe;
 pub mod gateway;
 mod discovery;
 mod device_volume;
@@ -108,6 +109,7 @@ struct Supplement {
 
 #[derive(Default)]
 struct DeviceWork {
+    pcm_stream:bool,
     dialogue:live_dialogue::Dialogue,
     device_id:Option<String>,
     sleep_supported:bool,

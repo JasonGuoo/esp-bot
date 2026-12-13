@@ -48,6 +48,9 @@ typedef struct {
     int64_t capture_end_us, resume_energy_us;
     bool audio_supported, spoken_answers, session_spoken, followup_armed;
     bool live_available, live_session, supplement_turn;
+    bool mic_ready, ready_announced, stream_supported, variable_pcm, parallel_caption;
+    uint32_t endpoint_frames;
+    int64_t endpoint_us;
 #if CONFIG_BOT_AUDIO_AEC_BARGE_IN
     bool probe_available;
 #endif
@@ -341,6 +344,7 @@ void brain_secure_update(const bot_runtime_snapshot_t *state) {
     s.proactive_report_seq=state->proactive_report_seq;
     s.activation=state->activation; s.desired=state->token;
     s.pcm_permitted=state->audio_uplink_permitted;
+    s.mic_ready=state->capture_ready && state->transport_ready;
     s.followup_armed=state->followup_armed; s.supplement_turn=state->supplement_turn;
     s.spoken_answers=state->voice_settings.spoken_answers;
     s.voice_settings=state->voice_settings;s.voice_settings_open=state->settings_open;
@@ -419,6 +423,7 @@ void brain_secure_audio_event(const bot_audio_event_t *event) {
         portENTER_CRITICAL(&s_lock);
         if (s.authenticated && s.active && s.phase==CAPTURING &&
             same(token,s.desired) && same(token,s.remote)) {
+            s.endpoint_frames=0;s.endpoint_us=0;
             s.capture_vad_active=event->kind==BOT_AUDIO_EVENT_VAD_STARTED;
             s.capture_end_us=s.capture_vad_active ? 0 : event->observed_us;
             s.resume_energy_us=0;
@@ -705,7 +710,7 @@ static esp_err_t playback_frame(const unsigned char *data,size_t n) {
     bool valid=s.authenticated && s.active && s.phase==PLAYING && same(s.desired,s.remote) &&
         stream==s.playback_stream && seq==s.playback_sequence && timestamp==(uint64_t)seq*20 &&
         s.playback_received<=s.playback_expected && n-20<=s.playback_expected-s.playback_received &&
-        (n==660 || n-20==s.playback_expected-s.playback_received);
+        brain_pcm_frame_fits(s.variable_pcm,s.playback_received,s.playback_expected,n-20);
     playback=s.playback_id;
     uint8_t gain=s.playback_gain_percent;
     portEXIT_CRITICAL(&s_lock);
@@ -783,6 +788,11 @@ static void presentation_segment(cJSON *root, bot_session_token_t token) {
     if (images && hold<200) hold=200;
     uint32_t stream=0,bytes=0,rate=0,channels=0,samples=0;
     bool has_audio=audio && !cJSON_IsNull(audio);
+    cJSON *mode=cJSON_GetObjectItemCaseSensitive(audio,"pcm_stream");
+    bool variable=mode!=NULL;
+    bool parallel=!images && !video && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(audio,"parallel_caption"));
+    if (variable && (!cJSON_IsNumber(mode) || mode->valuedouble!=1 || !parallel ||
+        playback_purpose!=BOT_PLAYBACK_CONTENT)) return;
     cJSON *format=cJSON_GetObjectItemCaseSensitive(audio,"format");
     cJSON *ack=cJSON_GetObjectItemCaseSensitive(audio,"playback_ack");
     if (has_audio && (!cJSON_IsObject(audio) ||
@@ -798,6 +808,7 @@ static void presentation_segment(cJSON *root, bot_session_token_t token) {
     bool valid=s.presentation_supported && s.authenticated && s.active && same(s.desired,token) &&
         same(s.remote,token) && s.phase==COMMITTED && !s.segment_active && !s.playback_id &&
         (!has_audio || s.session_spoken) &&
+        (!variable || (s.stream_supported && s.live_session && bytes==MAX_REPLY_PCM_BYTES)) &&
         s.presented_segments<64 &&
         ((!s.presentation_valid && seq==1 && index==1) ||
          (s.presentation_valid && index==s.presentation_index && seq==s.presentation_sequence+1 &&
@@ -825,6 +836,8 @@ static void presentation_segment(cJSON *root, bot_session_token_t token) {
         s.result_token=token;s.result_valid=true;s.result_admitted=false;
         memset(&s_image_failure,0,sizeof(s_image_failure));
         s.playback_purpose=playback_purpose;
+        s.parallel_caption=parallel;
+        s.variable_pcm=variable;
         s.phase=has_audio?PLAYBACK_PENDING:COMMITTED;
         if (has_audio) {
             s.playback_token=token;s.playback_stream=stream;s.playback_sequence=0;
@@ -966,7 +979,9 @@ static void text_message(const char *data,size_t n) {
             } else {
                 bool live=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(output,"live_turns"));
                 portENTER_CRITICAL(&s_lock);
-                if (s.phase==OPENING) {s.phase=OPEN; s.live_session=s.live_available && live;}
+                if (s.phase==OPENING) {s.phase=OPEN; s.live_session=s.live_available && live;
+                    cJSON *stream=cJSON_GetObjectItemCaseSensitive(output,"pcm_stream");
+                    s.stream_supported=cJSON_IsNumber(stream) && stream->valuedouble==1;}
                 portEXIT_CRITICAL(&s_lock);
             }
         } else if (fresh && cJSON_IsTrue(ok) && beginning) {
@@ -1026,6 +1041,7 @@ static void text_message(const char *data,size_t n) {
             }
             portENTER_CRITICAL(&s_lock);
             s.presentation_valid=false;s.segment_active=false;
+            s.variable_pcm=s.parallel_caption=false;
             s.playback_purpose=BOT_PLAYBACK_FINAL;
             s.result_token=current;s.result_valid=true;s.result_admitted=false;
             s.phase=valid_audio?PLAYBACK_PENDING:WAIT_NEXT;
@@ -1043,7 +1059,22 @@ static void text_message(const char *data,size_t n) {
     } else if (!strcmp(kind,"event") && cJSON_IsString(event)) {
         bot_session_token_t token;
         portENTER_CRITICAL(&s_lock); bool fresh=s.authenticated&&s.active&&same(s.desired,s.remote); token=s.remote; phase_t phase=s.phase; portEXIT_CRITICAL(&s_lock);
-        if (!strcmp(event->valuestring,"presentation.segment") && fresh) {
+        if (!strcmp(event->valuestring,"audio.endpoint") && fresh && phase==CAPTURING) {
+            bot_session_token_t returned;
+            uint32_t stream,frames;
+            if (json_token(cJSON_GetObjectItemCaseSensitive(root,"runtime"),&returned) &&
+                json_uint(cJSON_GetObjectItemCaseSensitive(root,"stream_id"),UINT32_MAX,&stream) &&
+                json_uint(cJSON_GetObjectItemCaseSensitive(root,"frames"),48000,&frames)) {
+                portENTER_CRITICAL(&s_lock);
+                if (s.phase==CAPTURING && s.authenticated && s.active && s.stream==stream &&
+                    same(s.desired,returned) && same(s.remote,returned) && s.utterance &&
+                    s.capture_vad_active && frames>s.endpoint_frames && frames<=s.sequence) {
+                    s.endpoint_frames=frames;
+                    s.endpoint_us=esp_timer_get_time();
+                }
+                portEXIT_CRITICAL(&s_lock);
+            }
+        } else if (!strcmp(event->valuestring,"presentation.segment") && fresh) {
             presentation_segment(root,token);
         } else if (!strcmp(event->valuestring,"presentation.end") && fresh) {
             cJSON *p=cJSON_GetObjectItemCaseSensitive(root,"payload");
@@ -1315,9 +1346,9 @@ static bool plain_hmac(const unsigned char *data,size_t length,unsigned char out
     return md && mbedtls_md_hmac(md,s_plain_key,sizeof(s_plain_key),data,length,out)==0;
 }
 static bool plain_send_all(const unsigned char *data,size_t length,bot_session_token_t token) {
-    size_t sent=0;int64_t deadline=esp_timer_get_time()+BRAIN_PCM_WRITE_MS*1000LL;
+    size_t sent=0;const int64_t began=esp_timer_get_time();
     int last_error=0;unsigned attempts=0;
-    while (sent<length && esp_timer_get_time()<deadline) {
+    while (sent<length && brain_pcm_remaining_us(sent,esp_timer_get_time()-began)>0) {
         portENTER_CRITICAL(&s_lock);
         bool valid=s.authenticated && s.active && s.phase==CAPTURING && same(s.desired,token) && same(s.remote,token);
         portEXIT_CRITICAL(&s_lock);
@@ -1334,7 +1365,7 @@ static bool plain_send_all(const unsigned char *data,size_t length,bot_session_t
             return false;
         }
         fd_set writable;FD_ZERO(&writable);FD_SET(s_plain_fd,&writable);
-        int64_t poll_us=brain_pcm_poll_us(valid,deadline-esp_timer_get_time());
+        int64_t poll_us=brain_pcm_poll_us(valid,brain_pcm_remaining_us(sent,esp_timer_get_time()-began));
         if (!poll_us) break;
         struct timeval wait={.tv_sec=0,.tv_usec=poll_us};
         if (select(s_plain_fd+1,NULL,&writable,NULL,&wait)<0 && errno!=EINTR) {
@@ -1374,7 +1405,8 @@ static bool plain_receive(void) {
                     portENTER_CRITICAL(&s_lock);
                     bool valid=s.authenticated && s.active && s.phase==PLAYING &&
                         same(s.desired,s.remote) && stream==s.playback_stream &&
-                        frames==s.playback_sequence && s.playback_received==s.playback_expected;
+                        frames==s.playback_sequence && brain_pcm_complete(s.variable_pcm,s.playback_received,s.playback_expected,frames);
+                    if (valid) s.playback_expected=s.playback_received;
                     playback=s.playback_id;
                     portEXIT_CRITICAL(&s_lock);
                     if (!valid || !playback || s_plain_used!=4+length) return false;
@@ -1533,10 +1565,10 @@ static bool playback_event_poll(void) {
     return true;
 }
 static void playback_prepare(const secure_state_t *state) {
-    /* Wait for the segment's display outcome; narration starts only after a
-     * successful flush, never while its illustration is downloading. */
+    /* Independent captions may render concurrently. Visual references
+     * still wait for a successful display outcome. */
     if (state->presentation_valid && state->segment_active &&
-        (!state->segment_text_done || !state->segment_image_done)) return;
+        ((!state->segment_text_done && !state->parallel_caption) || !state->segment_image_done)) return;
     if (state->presentation_valid && state->segment_active && state->segment_failed) {
         /* An actual download/decode/display failure invalidates the frozen
          * segment too. Do not play narration referring to its missing image;
@@ -1947,7 +1979,7 @@ static void secure_task(void *unused) {
             if (proactive) snprintf(offer,sizeof(offer),"\"offer_id\":%lu,",(unsigned long)state.proactive_offer_id);
             const char *activation=proactive?"proactive":state.activation==BOT_ACTIVATION_WAKE_WORD?"wake_word":"touch";
             bool spoken=state.spoken_answers && state.audio_supported;
-            snprintf(msg,sizeof(msg),"{\"v\":3,\"type\":\"request\",\"id\":\"%s\",\"method\":\"session.open\",\"payload\":{\"activation\":\"%s\",\"keyword\":\"小呆小呆\",\"device_control_version\":1,%s\"runtime\":%s,\"output\":{\"version\":1,\"audio\":%s,\"cards\":[\"text\",\"image\"],\"image\":{\"mime\":\"image/jpeg\",\"max_width\":480,\"max_height\":272,\"max_bytes\":65536},\"presentation\":{\"version\":1,\"max_segments\":64,\"max_duration_ms\":120000,\"frame_ack\":true},\"live_turns\":true,\"video\":{\"mime\":\"video/x-motion-jpeg\",\"transport\":\"jpeg_frames\",\"max_width\":480,\"max_height\":272,\"max_frame_bytes\":65536,\"max_fps\":5,\"max_duration_ms\":15000}}}}",id,activation,offer,runtime,spoken?"true":"false");
+            snprintf(msg,sizeof(msg),"{\"v\":3,\"type\":\"request\",\"id\":\"%s\",\"method\":\"session.open\",\"payload\":{\"activation\":\"%s\",\"keyword\":\"小呆小呆\",\"device_control_version\":1,%s\"runtime\":%s,\"output\":{\"version\":1,\"audio\":%s,\"cards\":[\"text\",\"image\"],\"image\":{\"mime\":\"image/jpeg\",\"max_width\":480,\"max_height\":272,\"max_bytes\":65536},\"presentation\":{\"version\":1,\"max_segments\":64,\"max_duration_ms\":120000,\"frame_ack\":true},\"live_turns\":true,\"pcm_stream\":1,\"endpoint_v1\":true,\"video\":{\"mime\":\"video/x-motion-jpeg\",\"transport\":\"jpeg_frames\",\"max_width\":480,\"max_height\":272,\"max_frame_bytes\":65536,\"max_fps\":5,\"max_duration_ms\":15000}}}}",id,activation,offer,runtime,spoken?"true":"false");
             portENTER_CRITICAL(&s_lock); s.remote=state.desired;s.session_spoken=spoken;s.cancel_before_next=false;snprintf(s.open_id,sizeof(s.open_id),"%s",id);s.phase=OPENING;portEXIT_CRITICAL(&s_lock);
             if (state.spoken_answers && !state.audio_supported) ESP_LOGW(TAG,"Mac lacks audio.reply.v1; continuing with text/image replies");
             if (!send_text(msg)) fail_operation(state.desired,"Could not open secure session");
@@ -1993,7 +2025,8 @@ static void secure_task(void *unused) {
                 if (ready) {
                     memset(s.plain_key,0,sizeof(s.plain_key));
                     s.capture_end_us=0;s.resume_energy_us=0;
-                    s.phase=CAPTURING;s.audio_allowed=true;
+                    s.phase=CAPTURING;s.audio_allowed=true;s.ready_announced=false;
+                    s.endpoint_frames=0;s.endpoint_us=0;
                 }
                 portEXIT_CRITICAL(&s_lock);
                 if (ready) {
@@ -2003,13 +2036,32 @@ static void secure_task(void *unused) {
                 started_us=0;
             }
         } else if (state.phase==CAPTURING) {
+            if (state.stream_supported && state.mic_ready && !state.ready_announced) {
+                char id[24],runtime[180],msg[400];
+                request_id(id,sizeof(id));runtime_json(runtime,sizeof(runtime),state.remote);
+                snprintf(msg,sizeof(msg),"{\"v\":3,\"type\":\"request\",\"id\":\"%s\",\"method\":\"audio.capture_ready\",\"payload\":{\"runtime\":%s,\"stream_id\":%lu}}",
+                    id,runtime,(unsigned long)state.stream);
+                if (send_text(msg)) {
+                    portENTER_CRITICAL(&s_lock);
+                    if (s.phase==CAPTURING && s.stream==state.stream && same(s.desired,state.remote))
+                        s.ready_announced=true;
+                    portEXIT_CRITICAL(&s_lock);
+                }
+            }
             if (state.utterance) {heard=true;ending=false;if (!started_us) started_us=esp_timer_get_time();}
             else if (heard) {
                 ending_us=brain_capture_end_at(esp_timer_get_time(),state.capture_end_us,ending ? ending_us : 0);
                 ending=true;
             }
+            /* A long non-voice tail can leave both local gates high. Use a
+             * recent Mac observation only if every callback has drained. */
+            bool hinted=heard && state.capture_vad_active &&
+                brain_endpoint_fresh(state.utterance,state.sequence,state.endpoint_frames,
+                                     esp_timer_get_time()-state.endpoint_us) &&
+                uxQueueMessagesWaiting(s_pcm)==0;
+            if (hinted) ending_us=state.endpoint_us;
             pcm_frame_t packet;
-            if (xQueueReceive(s_pcm,&packet,pdMS_TO_TICKS(20))==pdTRUE) {
+            if (!hinted && xQueueReceive(s_pcm,&packet,pdMS_TO_TICKS(20))==pdTRUE) {
                 portENTER_CRITICAL(&s_lock); bool allowed=s.authenticated&&s.active&&s.audio_allowed&&s.pcm_permitted&&s.phase==CAPTURING&&same(packet.token,s.desired)&&same(packet.token,s.remote);uint32_t seq=s.sequence,stream=s.stream;portEXIT_CRITICAL(&s_lock);
                 unsigned queued=1U+uxQueueMessagesWaiting(s_pcm);
                 if (queued>queue_peak) queue_peak=queued;
@@ -2036,7 +2088,7 @@ static void secure_task(void *unused) {
                 }
             }
             if (started_us && esp_timer_get_time()-started_us>29000000) { fail_operation(state.remote,"Speech capture timed out"); }
-            else if (ending && brain_capture_can_seal(esp_timer_get_time(),ending_us,state.resume_energy_us) && uxQueueMessagesWaiting(s_pcm)==0) {
+            else if ((hinted || (ending && brain_capture_can_seal(esp_timer_get_time(),ending_us,state.resume_energy_us))) && uxQueueMessagesWaiting(s_pcm)==0) {
                 char id[24],runtime[180],msg[400];request_id(id,sizeof(id));runtime_json(runtime,sizeof(runtime),state.remote);
                 uint32_t frames;
                 portENTER_CRITICAL(&s_lock);frames=s.sequence;portEXIT_CRITICAL(&s_lock);
@@ -2047,7 +2099,10 @@ static void secure_task(void *unused) {
                  * cannot be sealed while a producer is about to fill it. */
                 bool current=s.authenticated && s.active && s.phase==CAPTURING &&
                     same(s.desired,state.remote) && same(s.remote,state.remote) &&
-                    !s.utterance && !s.capture_vad_active &&
+                    s.stream==state.stream &&
+                    ((!hinted && !s.utterance && !s.capture_vad_active) ||
+                     (hinted && s.capture_vad_active && s.endpoint_us==state.endpoint_us &&
+                      brain_endpoint_fresh(s.utterance,s.sequence,s.endpoint_frames,esp_timer_get_time()-s.endpoint_us))) &&
                     brain_capture_drained(atomic_load(&s_overflow),s.pcm_callbacks,
                                           state.capture_revision,s.capture_revision);
                 if (current) {
@@ -2056,6 +2111,7 @@ static void secure_task(void *unused) {
                 }
                 portEXIT_CRITICAL(&s_lock);
                 if (!current) continue;
+                if (hinted) ESP_LOGI(TAG,"voice_end turn=%lu reason=mac frames=%lu",(unsigned long)state.remote.turn_id,(unsigned long)frames);
                 const bot_event_t submitted = {.kind=BOT_EVENT_TURN_SUBMITTED,
                     .source=BOT_SOURCE_LINK,.observed_ms=(uint32_t)(esp_timer_get_time()/1000),
                     .token=state.remote};

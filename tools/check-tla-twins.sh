@@ -53,7 +53,9 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_dir/server/bot-server/src-tau
 rust_tests() {
     manifest=$1 suite=$2
     shift 2
-    if ! cargo test --offline --locked --manifest-path "$manifest" "$suite" -- "$@" \
+    # Match the full suite. Independent fixtures share the process-wide
+    # four-slot capability dispatcher; each test still exercises real concurrency.
+    if ! cargo test --offline --locked --manifest-path "$manifest" "$suite" -- --test-threads=4 "$@" \
         > "$scratch/rust-tests.log" 2> "$scratch/cargo.log"; then
         cat "$scratch/cargo.log" "$scratch/rust-tests.log" >&2
         return 1

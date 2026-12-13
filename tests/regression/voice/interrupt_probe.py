@@ -95,7 +95,7 @@ def assess(scene, server, device, stimuli):
     current = [r for r in server if commit and r.get('at_ms', 0) >= commit['at_ms']]
     understood = next((r for r in current if r.get('kind') == 'turn.understood'), None)
     audio = next((r for r in current if understood and r.get('kind') == 'device.audio' and
-                  r.get('status') == 'started' and r['at_ms'] >= understood['at_ms']), None)
+                  r.get('status') == 'started' and 'device_vad_end_to_write_ms' in r and r['at_ms'] >= understood['at_ms']), None)
     done = next((r for r in current if audio and r.get('kind') == 'device.turn.completed' and
                  r['at_ms'] >= audio['at_ms']), None)
     result['asr_before_player_exit'] = bool(understood and understood['at_ms'] < boundary['end_ms'])
@@ -135,7 +135,7 @@ def assess(scene, server, device, stimuli):
                          r.get('kind') == 'device.audio' and r.get('status') == 'finished' and
                          r.get('at_ms', 0) >= last_start), None)
         listening = next((r for r in current if done and finished and
-                          r.get('kind') == 'device.activity' and r.get('phase') == 'listening' and
+                          r.get('kind') == 'device.capture_ready' and
                           r.get('at_ms', 0) >= max(done['at_ms'], finished['at_ms'])), None)
         result['final_playback_finished'] = finished is not None
         result['followup_ready_after_playback'] = listening is not None
@@ -244,7 +244,7 @@ def main():
                 if scene.get('stop_only') and delivered and time.monotonic()-stimuli[-1]['end_mono']>=6: break
                 if (not scene.get('insert') or delivered) and assessment.get('response_candidate'):
                     # Allow the next-listening receipt, but do not wait away failures.
-                    if any(r.get('phase')=='listening' and r.get('at_ms',0)>stimuli[-1]['end_ms'] for r in sr): break
+                    if assessment.get('followup_ready_after_playback'): break
                 if any(r.get('kind')=='device.turn.failed' for r in sr) and (delivered or not starts):
                     time.sleep(2); break
                 time.sleep(.03)

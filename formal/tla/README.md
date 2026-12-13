@@ -1,5 +1,7 @@
 # 小呆的 TLA+ 孪生与对话自测
 
+[VoicePipeline](protocol/VoicePipeline/VoicePipeline.tla) 覆盖授权收音、疑似停顿与续说、Mac 判停提示、增量首段的末帧保留、第二段先就绪时的播放顺序、图片依赖、停止和最终显示回执。运行 `./tools/check-tla-twins.sh protocol/VoicePipeline`。时间和音质须由实现和实板另测。
+
 每个模型都描述小呆在一个具体场景里可以做什么，并配有调用真实实现的本机检查。先写出人说的话、设备收到的事件和用户能观察到的结果，再确定哪些顺序、权限和进展可以用 TLC 检查。
 
 ## 现在覆盖的对话场景
@@ -81,4 +83,4 @@
 - `macos/SilentInputRetry`：空白/低音量/过短输入不创建失败播报任务，保留一次自动重听；包含旧行为反例和真实TLS实现回归。
 
 - `firmware/PlaybackWait`：远端首帧等待有界且可取消，开播后恢复原断流期限。保留 2.37 秒就绪延迟触发旧超时的反例。
-- `protocol/PlaybackDisconnect`：硬件就绪后最多提前发送 12 帧，每帧之间可停止。最后帧入队后仍观察 PCM 断流，单次通知、禁止重复 ready 恢复旧流，保留硬件回执租约。含旧等待路径活性反例和真实 TLS/TCP 回归。
+- `protocol/PlaybackDisconnect`：硬件就绪和延迟后恢复使用同一个 12 帧提前量上限，每帧之间可停止。最后帧入队后仍观察 PCM 断流，单次通知、禁止重复 ready 恢复旧流，保留硬件回执租约。含旧等待路径活性反例和真实 TLS/TCP 回归。

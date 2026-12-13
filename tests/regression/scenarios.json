@@ -173,7 +173,7 @@
     "id": "VOI-01",
     "area": "采集、回答与对话连续性",
     "scenario": "请告诉我……树叶为什么是绿色的，停顿后继续；原始起音先于延迟的 VAD，噪声不能无限拖延提交。800 ms 起音缓存回放时发送线程暂停 2.2 秒",
-    "expected": "续说使暂停候选失效。队列容纳起音和一次短暂停发，判停后网络恢复不重等 200 ms。溢出、在途回调或采集版本变动不能提交残句。缺第 320 帧时超时释放，下一轮等到迟到尾帧才接收",
+    "expected": "续说使暂停候选失效。队列容纳起音和一次阻塞，零进展 2200 ms、已发 105/377 字节可续写至 5200 ms，停止优先，判停后网络恢复不重等 200 ms。溢出、在途回调或采集版本变动不能提交残句。缺第 320 帧时超时释放，下一轮等到迟到尾帧才接收",
     "owner": "protocol",
     "mode": "automated",
     "evidence": [
@@ -433,8 +433,8 @@
   {
     "id": "VOI-11",
     "area": "采集、回答与对话连续性",
-    "scenario": "小呆晚安啦；讲个晚安故事；先别说再见；谢谢继续讲",
-    "expected": "纯道别播完安静；故事、否定和继续请求保持会话",
+    "scenario": "小呆晚安啦；讲个晚安故事；先别说再见；谢谢继续讲；问纸飞机总往左转怎么办时模型误调告别",
+    "expected": "纯道别播完安静；故事、否定和继续请求保持会话；模型误关须拒绝并继续原轮",
     "owner": "macOS",
     "mode": "automated",
     "evidence": [
@@ -449,6 +449,10 @@
       [
         "server",
         "brain::flow::tests::short_utterances_agree_with_the_conversation_close_twin"
+      ],
+      [
+        "server",
+        "brain::luna_tools::tests::stale_goodbye_proposal_cannot_close_a_new_question"
       ]
     ],
     "twins": [
@@ -2963,6 +2967,114 @@
     ],
     "twins": [
       "macos/LiveDialogue"
+    ]
+  },
+  {
+    "id": "VOICE-01",
+    "area": "收音到正文首写",
+    "scenario": "轻声起音、停顿后轻声接着说、夹杂键盘声",
+    "expected": "有效续说留在同轮，孤立脉冲不重开，安静后有界提交。持续非人声可由同轮 Mac 端点建议收尾，过期或缺帧不得提交",
+    "owner": "protocol",
+    "mode": "automated",
+    "evidence": [
+      [
+        "firmware",
+        "bot_audio/test_followup_vad"
+      ],
+      [
+        "server",
+        "brain::orchestration::weak_input_must_contain_voice"
+      ],
+      [
+        "server",
+        "brain::media::endpoint_requires_speech_and_uninterrupted_quiet"
+      ],
+      [
+        "server",
+        "brain::media::long_noise_after_real_voice_has_a_bounded_endpoint"
+      ],
+      [
+        "firmware",
+        "brain_link/test_turn_handoff"
+      ]
+    ],
+    "twins": [
+      "protocol/VoicePipeline"
+    ]
+  },
+  {
+    "id": "VOICE-02",
+    "area": "收音到正文首写",
+    "scenario": "首个中文分句和后续多段增量播放，末帧不齐、双路取消、旧设备",
+    "expected": "未结束不能误报播完，断流拒绝成功，旧协议整句播放",
+    "owner": "protocol",
+    "mode": "automated",
+    "evidence": [
+      [
+        "server",
+        "brain::voice_pipe::tests::bounded_ordered_audio"
+      ],
+      [
+        "python",
+        "test_qwen_robot.RobotTests.test_incremental_effect"
+      ],
+      [
+        "server",
+        "brain::gateway::segments::tests::incremental_first_sentence_reaches_device_before_eof"
+      ],
+      [
+        "server",
+        "brain::worker::tests::cancelled_jsonl_prefix_does_not_poison_next_request"
+      ],
+      [
+        "core",
+        "splitter::tests::spoken_opening_is_opt_in_and_independent_of_delta_boundaries"
+      ],
+      [
+        "server",
+        "brain::fast_core::tests::third_segment_streams_before_eof_without_using_last_slot"
+      ]
+    ],
+    "twins": [
+      "protocol/VoicePipeline"
+    ]
+  },
+  {
+    "id": "VOICE-03",
+    "area": "收音到正文首写",
+    "scenario": "上一版实板漏尾、只有应声、正文超时",
+    "expected": "缺少收音就绪、文本不符或超限均不得通过",
+    "owner": "protocol",
+    "mode": "automated",
+    "evidence": [
+      [
+        "python",
+        "test_board_probe.BoardProbeTests.test_voice_contract"
+      ],
+      [
+        "python",
+        "test_board_probe.BoardProbeTests.test_old_truncated_turn_cannot_pass_from_database"
+      ],
+      [
+        "python",
+        "test_interrupt_probe.InterruptProbeTests.test_ack_only_cannot_pass_as_answer"
+      ],
+      [
+        "python",
+        "test_board_probe.BoardProbeTests.test_slow_second_segment_and_ack_gap"
+      ],
+      [
+        "python",
+        "test_board_probe.BoardProbeTests.test_complete_bytes_can_still_stall_on_the_board"
+      ],
+      [
+        "server",
+        "brain::gateway::tests::pcm_recovers_late_ticks_without_unbounded_catchup"
+      ]
+    ],
+    "twins": [
+      "protocol/VoicePipeline",
+      "protocol/PlaybackDisconnect"
     ]
   }
 ]

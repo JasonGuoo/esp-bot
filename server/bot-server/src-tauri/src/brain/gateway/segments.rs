@@ -25,6 +25,7 @@ impl SegmentReport {
 }
 
 pub(super) struct Delivery {
+    pub stream:Option<voice_pipe::Reader>,
     pub plan:PresentationPlan,pub token:RuntimeToken,pub turn_id:String,pub activation_id:String,
     pub lease_id:String,pub playback_id:String,pub index:u32,pub current_seq:u64,pub total_sent:u32,
     pub pending:VecDeque<PreparedSegment>,pub current:Option<String>,pub tasks:VecDeque<String>,
@@ -53,7 +54,7 @@ impl Delivery {
             runtime:serde_json::to_value(token).map_err(|e|e.to_string())?,purpose:if tasks.is_empty(){PlaybackPurpose::Content}else{PlaybackPurpose::TaskAck},
             expires_at_ms:crate::time::now_ms() as i64+120_000,revoked:false})?;
         let playback_id=brain.tasks.begin_playback(&plan,&lease_id)?;
-        Ok(Self{plan,token,turn_id,activation_id:activation.into(),lease_id,playback_id,index,current_seq:0,total_sent:0,pending:segments.into(),current:None,
+        Ok(Self{stream:None,plan,token,turn_id,activation_id:activation.into(),lease_id,playback_id,index,current_seq:0,total_sent:0,pending:segments.into(),current:None,
             tasks:tasks.into(),audio_requested:audio,started:Instant::now(),last_progress:Instant::now(),preparing_task:false,request_id:String::new(),progress_seq:1000,progress_only:false,live_content:false,foreground_task:None,report_pending:false,accepting_followup:false,report_since:None,report_budget:segment_report_budget(0,0),receipt_sequence:0,current_spoken:None,current_rendered:None,current_visual_unavailable:false})
     }
     pub fn next(&mut self,brain:&Brain)->Result<Option<(Value,Option<Playback>,DisplayResult)>,String>{
@@ -66,17 +67,24 @@ impl Delivery {
         self.total_sent+=1;self.current_seq+=1;self.current=Some(segment.segment_id.clone());
         let final_segment=!self.live_content && !self.progress_only&&self.pending.is_empty()&&self.tasks.is_empty();
         let purpose=if self.progress_only{"progress"}else if final_segment{"final"}else if self.index==1&&!self.tasks.is_empty(){"task_ack"}else if self.pending.is_empty()&&!self.tasks.is_empty(){"progress"}else{"content"};
-        let pcm=if self.audio_requested {segment.audio.as_ref().and_then(|v|v["wav_base64"].as_str()).map(media::decode_output).transpose()?}else{None};
+        let stream=self.stream.take();
+        let streaming=stream.is_some();
+        let pcm=if streaming {Some(Vec::new())} else if self.audio_requested {segment.audio.as_ref().and_then(|v|v["wav_base64"].as_str()).map(media::decode_output).transpose()?}else{None};
         let stream_id=u32::from_le_bytes(uuid::Uuid::new_v4().as_bytes()[..4].try_into().map_err(|_|"stream_id")?).max(1);
-        let descriptor=pcm.as_ref().map(|pcm|json!({"stream_id":stream_id,"format":"pcm_s16le","sample_rate":16000,"channels":1,
+        let mut descriptor=pcm.as_ref().map(|pcm|json!({"stream_id":stream_id,"format":"pcm_s16le","sample_rate":16000,"channels":1,
             "bytes":pcm.len(),"frame_samples":320,"playback_ack":"hardware_v1"}));
+        if streaming {
+            let desc=descriptor.as_mut().ok_or("missing_stream")?;
+            desc["bytes"]=json!(media::MAX_OUTPUT_PCM);
+            desc["pcm_stream"]=json!(1);
+        }
         let image=segment.display_image.map(|image|(format!("img-{}",uuid::Uuid::new_v4().simple()),image));
         let cards=image.as_ref().map(|(id,image)|vec![json!({"kind":"image","title":image.title,"body":"",
             "asset":{"id":id,"mime":"image/jpeg","width":image.width,"height":image.height,"bytes":image.bytes.len(),"sha256":image.digest}})]).unwrap_or_default();
         let mut speech=segment.scene.speech;
         let frozen=self.plan.segments.iter().find(|part|part.segment_id==segment.segment_id).ok_or("presentation_segment_not_in_plan")?;
         // Original media PCM is not a TTS rendering of its title/caption.
-        let spoken=if pcm.is_some() && frozen.speech_asset_id.is_some() && !frozen.speech.is_empty() && frozen.speech==speech{Some(speech.clone())}else{None};
+        let spoken=if pcm.is_some() && (streaming || frozen.speech_asset_id.is_some()) && !frozen.speech.is_empty() && frozen.speech==speech{Some(speech.clone())}else{None};
         self.current_visual_unavailable=frozen.wait_for_first_frame && frozen.visual["kind"]!="none" && image.is_none();
         while speech.len()>DEVICE_CAPTION_BYTES {speech.pop();}
         // The retained caption remains readable after a voice-only answer. The
@@ -84,7 +92,9 @@ impl Delivery {
         let voice_only=spoken.is_some() && image.is_none() && segment.scene.cards.is_empty()
             && segment.media_kind.is_none() && frozen.visual["kind"]=="none" && !frozen.wait_for_first_frame;
         let hold_ms=if voice_only {0} else {segment.dwell_ms.min(30_000)};
-        self.report_budget=segment_report_budget(pcm.as_ref().map(|bytes| bytes.len()).unwrap_or(0), hold_ms);
+        if streaming && !voice_only {return Err("stream_requires_voice_only".into());}
+        if voice_only {if let Some(desc)=descriptor.as_mut(){desc["parallel_caption"]=json!(true);}}
+        self.report_budget=segment_report_budget(if streaming {media::MAX_OUTPUT_PCM} else {pcm.as_ref().map(|bytes| bytes.len()).unwrap_or(0)}, hold_ms);
         self.report_since=Some(Instant::now());
         self.current_spoken=spoken.clone();
         self.current_rendered=Some(spoken.unwrap_or_else(||speech.clone()));
@@ -98,7 +108,7 @@ impl Delivery {
             presentation_revision:self.plan.revision,segment_id:segment.segment_id,output_lease_id:self.lease_id.clone(),sequence:self.receipt_sequence,
             state:"prepared".into(),device_monotonic_ms:None,sample_position:None,detail:json!({"index":self.index})})?;
         if !current{return Err("presentation_lease_revoked".into());}
-        let playback=pcm.map(|pcm|Playback{probe_started:false,turn_id:self.turn_id.clone(),stream_id,token:self.token,pcm,offset:0,sequence:0,hardware_receipts:true,
+        let playback=pcm.map(|pcm|Playback{stream,probe_started:false,turn_id:self.turn_id.clone(),stream_id,token:self.token,pcm,offset:0,sequence:0,hardware_receipts:true,
             ready:false,sent_complete:false,hardware_started:false,transport_failed:false,created:Instant::now(),ready_at:None,ready_timeout:Duration::from_secs(if image.is_some(){30}else{5})});
         Ok(Some((json!({"v":3,"type":"event","event":"presentation.segment","runtime":self.token,"payload":payload}),playback,
             DisplayResult{token:self.token,turn_id:self.turn_id.clone(),source_turn_id:Some(self.plan.context.conversation_turn_id.clone()),output_lease_id:Some(self.lease_id.clone()),image,delivered:Instant::now()})))
@@ -399,6 +409,37 @@ pub(super) async fn prepare_progress(brain:Arc<Brain>,task:crate::brain::tasks::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_first_sentence_reaches_device_before_eof() {
+        use crate::brain::presentation::{PlanContext, PresentationPlanner};
+        let dir=std::env::temp_dir().join(format!("xiaodai-live-prefix-{}",uuid::Uuid::new_v4()));
+        let brain=Brain::new(dir,None,Arc::new(|_|{})).unwrap();
+        let scene=scene_for("白船靠岸了。","happy");
+        let plan=PresentationPlanner::default().freeze(PlanContext{
+            household_id:"house".into(),daily_conversation_id:"day".into(),
+            conversation_turn_id:"voice".into(),task_id:None,
+        },&scene,None,false).unwrap();
+        let token=RuntimeToken{epoch:1,session_id:1,turn_id:1,focus_generation:0};
+        let parts=restore(&brain,&plan).unwrap();
+        let mut delivery=Delivery::new(&brain,"device","activation",token,"voice".into(),plan,parts,vec![],true,1).unwrap();
+        let (mut writer, mut rx)=voice_pipe::open();
+        writer.push(&json!({"offset":0,"pcm":STANDARD.encode([3;7680])})).unwrap();
+        delivery.live_content=true;
+        delivery.stream=Some(rx.try_recv().unwrap());
+        let (frame,clip,_)=delivery.next(&brain).unwrap().unwrap();
+        let desc=&frame["payload"]["audio"];
+        assert_eq!(desc["pcm_stream"],1);
+        assert_eq!(desc["parallel_caption"],true);
+        assert_eq!(desc["bytes"],media::MAX_OUTPUT_PCM);
+        let mut clip=clip.unwrap();
+        assert!(!clip.ready);
+        let stream=clip.stream.unwrap();
+        assert!(!stream.refresh(&mut clip.pcm).unwrap());
+        assert_eq!(clip.pcm.len(),7680);
+        drop(writer);
+        assert!(stream.refresh(&mut clip.pcm).is_err());
+    }
 
     #[test]
     fn late_or_duplicate_receipts_cannot_advance_the_live_segment() {

@@ -9,13 +9,13 @@ CaptureInit == /\ phase = "Speaking" /\ sent = 0 /\ received = 0
         /\ pauseWire = 0 /\ pauseAt = 0 /\ attempted = FALSE /\ candidate = 0 /\ transcript = 0 /\ guard = "Open"
 
 \* Before this turn, the authorized 800 ms prefix can be released
-\* alongside 2200 ms of live input during a blocked write. Count 10 ms
+\* alongside 5200 ms of live input for a partial TCP record. Count 10 ms
 \* frames in batches of ten. No ASR or commit while this backlog drains.
 VARIABLES queued, elapsed
 Init == /\ CaptureInit /\ queued = 80 /\ elapsed = FALSE
-Stall == /\ queued >= 80 /\ queued < 300 /\ queued' = queued + 10
+Stall == /\ queued >= 80 /\ queued < 600 /\ queued' = queued + 10
          /\ UNCHANGED vars
-Resume == /\ queued = 300 /\ queued' = 0 /\ UNCHANGED vars
+Resume == /\ queued \in {300,600} /\ queued' = 0 /\ UNCHANGED vars
 StallStop == /\ queued > 0 /\ queued' = 0 /\ phase' = "Stopped"
              /\ UNCHANGED <<sent, received, pauseWire, pauseAt, attempted, candidate, transcript, guard>>
 QueueFits == queued <= QueueFrames

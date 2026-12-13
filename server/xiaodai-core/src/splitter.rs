@@ -7,11 +7,16 @@ const SOFT: &[char] = &['，', '、', ',', '；', ';', '：', ':', ' '];
 pub struct SentenceSplitter {
     buf: String,
     max_chars: usize,
+    opening: bool,
 }
 
 impl SentenceSplitter {
     pub fn new(max_chars: usize) -> Self {
-        Self { buf: String::new(), max_chars: max_chars.max(8) }
+        Self { buf: String::new(), max_chars: max_chars.max(8), opening: false }
+    }
+
+    pub fn enable_opening_clause(&mut self) {
+        self.opening = true;
     }
 
     /// Push a text delta; returns sentences completed by it.
@@ -22,6 +27,7 @@ impl SentenceSplitter {
             let rest = self.buf.split_off(end);
             let sentence = std::mem::replace(&mut self.buf, rest);
             if let Some(s) = clean(&sentence) {
+                self.opening = false;
                 out.push(s);
             }
         }
@@ -73,6 +79,24 @@ impl SentenceSplitter {
                 }
                 return Some(end);
             }
+            if self.opening && matches!(c, '，' | '；') {
+                // Count spoken Han characters, excluding expression tags. Never
+                // break inside quoted speech, examples, links or parentheses.
+                let prefix = &self.buf[..i];
+                let mut depth = 0usize;
+                let mut han = 0;
+                for ch in prefix.chars() {
+                    match ch {
+                        '「' | '『' | '“' | '‘' | '（' | '(' | '《' | '〔' => depth += 1,
+                        '」' | '』' | '”' | '’' | '）' | ')' | '》' | '〕' => depth = depth.saturating_sub(1),
+                        '一'..='鿿' => han += 1,
+                        _ => {}
+                    }
+                }
+                if depth == 0 && han >= 9 && !prefix.contains(['"', '[', '`']) {
+                    return Some(i + c.len_utf8());
+                }
+            }
             if SOFT.contains(&c) && count >= 8 {
                 last_soft = Some(i + c.len_utf8());
             }
@@ -123,6 +147,27 @@ pub fn speech_text(s:&str)->String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spoken_opening_is_opt_in_and_independent_of_delta_boundaries() {
+        let first = "〔happy〕那就种一盆向日葵吧，";
+        let rest = "花盘像个小太阳，正好陪星星熊在船上想念地球。";
+        let input = format!("{first}{rest}");
+        for (i, _) in input.char_indices() {
+            let mut s = SentenceSplitter::new(60);
+            s.enable_opening_clause();
+            let mut parts = s.push(&input[..i]);
+            parts.extend(s.push(&input[i..]));
+            parts.extend(s.flush());
+            assert_eq!(parts, [first, rest]);
+        }
+        assert!(SentenceSplitter::new(60).push(first).is_empty());
+        for text in ["〔overjoyed〕好的，", "她低声说“星星熊船长，", "看[我种下的第一盆向日葵，"] {
+            let mut s = SentenceSplitter::new(60);
+            s.enable_opening_clause();
+            assert!(s.push(text).is_empty());
+        }
+    }
 
     fn run(deltas: &[&str]) -> Vec<String> {
         let mut s = SentenceSplitter::new(60);

@@ -1065,6 +1065,7 @@ impl CodexEngine {
     fn note_input(&self, delta: bool, chars: usize) {
         let mut s = self.inner.inputs.lock().unwrap();
         s.submitted += 1;
+        s.start_rpc_ms = None;
         s.last_delta = delta;
         s.last_chars = chars;
     }
@@ -1645,6 +1646,7 @@ async fn run_turn(
         }
         act.done.cancel();
     };
+    let rpc_started = std::time::Instant::now();
     let start = conn.request("turn/start", params, rt);
     tokio::pin!(start);
     let turn_id = loop {
@@ -1677,6 +1679,7 @@ async fn run_turn(
         if let Some(a) = i.active.lock().unwrap().as_mut() {
             if a.id == act.id {
                 a.turn_id = Some(turn_id.clone());
+                i.inputs.lock().unwrap().start_rpc_ms=Some(rpc_started.elapsed().as_millis() as u64);
             }
         }
     }
@@ -2019,6 +2022,7 @@ pub struct InputStats {
     pub submitted: u64,
     pub last_delta: bool,
     pub last_chars: usize,
+    pub start_rpc_ms: Option<u64>,
 }
 
 pub(crate) async fn attempt(engine: CodexEngine, text: TurnText, cancel: CancellationToken, idx: usize, tx: mpsc::UnboundedSender<(usize, AttemptMsg)>, allow_steer: bool) {

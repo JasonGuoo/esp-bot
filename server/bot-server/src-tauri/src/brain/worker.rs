@@ -180,6 +180,16 @@ impl ModelWorker {
     }
 
     async fn exchange(&self, op:&str, payload:Value, generation:u64, speculative:bool) -> Result<Value,String> {
+        self.exchange_pcm(op,payload,generation,speculative,None).await
+    }
+
+    pub(super) async fn synthesize_live(&self, op:&str, mut payload:Value, writer:super::voice_pipe::Writer)->Result<Value,String>{
+        payload["pcm_stream"]=json!(true);
+        self.exchange_pcm(op,payload,self.generation(),false,Some(writer)).await
+    }
+
+    async fn exchange_pcm(&self, op:&str, payload:Value, generation:u64, speculative:bool,
+                          mut writer:Option<super::voice_pipe::Writer>) -> Result<Value,String> {
         let mut cancelled = self.cancel.subscribe();
         if *cancelled.borrow() != generation { return Err("cancelled".into()); }
         let mut slot = if speculative {
@@ -211,12 +221,24 @@ impl ModelWorker {
         let exchange = async {
             process.input.write_all(&bytes).await.map_err(|_| "local_worker_write_failed".to_string())?;
             process.input.flush().await.map_err(|_| "local_worker_flush_failed".to_string())?;
+            loop {
             let line = bounded_line(&mut process.output).await?;
             let reply: Value = serde_json::from_slice(&line).map_err(|_| "local_worker_invalid_json".to_string())?;
             if reply.get("id").and_then(Value::as_str) != Some(request_id.as_str()) {
                 return Err("local_worker_response_id_mismatch".to_string());
             }
-            Ok(reply)
+            if reply.get("pcm").is_some(){
+                writer.as_mut().ok_or("unexpected_pcm")?.push(&reply)?;
+                // A buffered JSONL burst must give the select loop a chance
+                // to publish the live prefix before draining the final WAV.
+                tokio::task::yield_now().await;
+                continue;
+            }
+            if reply["ok"]==true {
+                if let Some(w)=writer.as_mut(){w.finish(&reply["result"])?;}
+            }
+            break Ok(reply)
+            }
         };
         let deadline = Duration::from_secs(self.config.request_timeout_seconds.clamp(5, 300));
         let result = tokio::select! {
@@ -307,6 +329,38 @@ async fn kill_process(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_jsonl_prefix_does_not_poison_next_request() {
+        let root=std::env::temp_dir().join(format!("xiaodai-stream-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let script=root.join("worker.py");
+        std::fs::write(&script,r#"
+import base64,json,sys,time
+for line in sys.stdin:
+    r=json.loads(line)
+    if r['payload'].get('pcm_stream'):
+        print(json.dumps(dict(id=r['id'],offset=0,pcm=base64.b64encode(b'aa'*3840).decode())),flush=True)
+        time.sleep(10)
+    print(json.dumps(dict(id=r['id'],ok=True,result={'fresh':True})),flush=True)
+"#).unwrap();
+        let worker=ModelWorker::new(ModelWorkerConfig{script:Some(script),model_dir:Some(root.clone()),
+            tts_backend:"say".into(),..Default::default()},root);
+        let mut pending=Vec::new();
+        for op in ["tts_first","tts"] {
+            let (writer,rx)=super::super::voice_pipe::open();
+            let task=tokio::spawn({let worker=worker.clone();async move{worker.synthesize_live(op,json!({}),writer).await}});
+            let reader=timeout(Duration::from_secs(4),rx).await.unwrap().unwrap();
+            pending.push((op,task,reader));
+        }
+        worker.cancel_current();
+        for (op,task,reader) in pending {
+            assert_eq!(task.await.unwrap().unwrap_err(),"cancelled");
+            assert!(reader.refresh(&mut vec![]).is_err());
+            assert_eq!(worker.call(op,json!({})).await.unwrap()["fresh"],true);
+        }
+        worker.stop().await;
+    }
 
     #[tokio::test]
     async fn cold_turn_reuses_idle_models_without_waiting() {

@@ -167,6 +167,17 @@ impl Brain {
             }).await?;
             let text=result["text"].as_str().unwrap_or("").trim().to_owned();
             if !asr_has_content(&text){return Err("asr_no_speech".into());}
+            // Screen weak device audio before transcript journalling, memory,
+            // tool selection or model submission. A short answer may be valid.
+            if work.spoken_device && result.pointer("/quality/active_energy_fraction")
+                .and_then(Value::as_f64).is_some_and(|p|p<0.20) {
+                let bytes=media::decode_output(wav)?;
+                let accepted=tokio::task::spawn_blocking(move || device_voice(&bytes)).await.unwrap_or(false);
+                if !accepted {
+                    self.emit("turn.voice_rejected",Some(&input.turn_id),json!({"reason":"weak_non_speech"}));
+                    return Err("asr_no_speech".into());
+                }
+            }
             if text.chars().count()>4000{return Err("asr_transcript_too_long".into());}
             timings.input_audio_ms=result.pointer("/quality/duration_ms").and_then(Value::as_u64);
             source.text=text.clone();
@@ -331,6 +342,7 @@ impl Brain {
                 let plan_context=PlanContext { household_id:journal.household_id.clone(), daily_conversation_id:journal.daily_conversation_id.clone(),
                     conversation_turn_id:journal.conversation_turn_id.clone(), task_id:None };
                 let mut speech=fast_core::LiveSpeech::new(work.output, plan_context, &source_refs, work.supplement.take().and_then(|s|s.reservation));
+                speech.pcm_stream=work.pcm_stream;
                 if work.device_id.is_some() && !(source.allow_cloud && journal.retained) {
                     speech.activation_scope=Some((journal.policy_revision,input.conversation_id.clone()));
                 }
@@ -634,6 +646,22 @@ fn voice_excerpt(pcm: &[u8], index: usize, segment: &Value, identity: &memory::I
         wav: super::media::pcm_wav(&pcm[start * 2..(start + count) * 2]),
         duration_ms: (count / 16) as u32,
     })
+}
+
+fn device_voice(pcm:&[u8])->bool {
+    let peak=pcm.chunks_exact(2).map(|p|i16::from_le_bytes([p[0],p[1]]).unsigned_abs()).max().unwrap_or(0);
+    if peak==0 {return false;}
+    let gain=(28000 / peak).clamp(1,8) as i16;
+    let normalized:Vec<u8>=pcm.chunks_exact(2).flat_map(|p|i16::from_le_bytes([p[0],p[1]]).saturating_mul(gain).to_le_bytes()).collect();
+    super::gateway::interruption::speech_run(&normalized,8)
+}
+
+#[cfg(test)]
+#[test]
+fn weak_input_must_contain_voice(){
+    assert!(!device_voice(&vec![0;32000]));
+    let clicks:Vec<u8>=(0..16000).flat_map(|i|if i%1536==0 {5000i16}else{0i16}.to_le_bytes()).collect();
+    assert!(!device_voice(&clicks));
 }
 
 fn asr_has_content(text:&str)->bool { text.chars().any(char::is_alphanumeric) }

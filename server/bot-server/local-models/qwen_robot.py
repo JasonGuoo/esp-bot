@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 
@@ -67,6 +68,66 @@ def robot_effect(wav: bytes, rate: int = 180) -> bytes:
         result = output.read_bytes()
     pcm_from_wav(result, MAX_SECONDS)
     return result
+
+
+def incremental_effect(chunks, evaluate, rate, emit):
+    """One resampler and filter graph per utterance. Only EOF seals the WAV."""
+    import numpy as np
+    executable = ffmpeg_path()
+    if not executable or type(rate) is not int or not 100 <= rate <= 260:
+        raise ServiceError("tts_effect_unavailable", "Check ffmpeg and rate.")
+    effect = ROBOT_FILTER + (f",atempo={rate / 180:.8f}" if rate != 180 else "")
+    command = [executable, "-nostdin", "-loglevel", "error", "-probesize", "32",
+               "-analyzeduration", "1", "-f", "f32le", "-ar", "24000", "-ac", "1",
+               "-i", "pipe:0", "-af", "aresample=16000," + effect, "-ar", "16000",
+               "-ac", "1", "-f", "s16le", "-flush_packets", "1", "pipe:1"]
+    pcm, failures = bytearray(), []
+    # The supervisor owns this process group. Drain concurrently so a full
+    # stdout pipe cannot block a producer writing the next model block.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
+        def drain():
+            try:
+                while block := proc.stdout.read1(8192):
+                    if len(pcm) + len(block) > MAX_SECONDS * 32000:
+                        raise ServiceError("tts_output_too_large", "Audio exceeds budget.")
+                    pcm.extend(block)
+                    emit(block)
+            except Exception as exc:
+                failures.append(exc)
+                proc.kill()
+        reader = threading.Thread(target=drain)
+        reader.start()
+        samples = tokens = 0
+        start = time.monotonic()
+        try:
+            for chunk in chunks:
+                evaluate(chunk.audio)
+                values = np.asarray(chunk.audio, dtype="<f4").reshape(-1)
+                if chunk.sample_rate != 24000 or not np.isfinite(values).all():
+                    raise ServiceError("tts_audio_invalid", "Invalid model block.")
+                tokens += chunk.token_count
+                samples += values.size
+                if samples > 24000 * MAX_SECONDS or tokens >= MAX_TOKENS or time.monotonic() - start > 90:
+                    raise ServiceError("tts_generation_incomplete", "Generation budget exceeded.")
+                proc.stdin.write(values.tobytes())
+                proc.stdin.flush()
+            proc.stdin.close()
+            code = proc.wait(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            reader.join()
+    if failures:
+        raise failures[0]
+    if code or len(pcm) % 2 or not any(pcm):
+        raise ServiceError("tts_effect_failed", "Incomplete audio.")
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as out:
+        out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        out.writeframes(pcm)
+    return wav.getvalue()
 
 
 class QwenRobot:
@@ -134,7 +195,7 @@ class QwenRobot:
             out.writeframes(pcm.astype("<i2").tobytes())
         return buffer.getvalue()
 
-    def synthesize(self, text: str, rate: int) -> bytes:
+    def synthesize(self, text: str, rate: int, emit=None) -> bytes:
         model = self._load()
         import mlx.core as mx
         mx.random.seed(7)
@@ -144,6 +205,8 @@ class QwenRobot:
             temperature=0.7, verbose=False,
         )
         try:
+            if emit is not None:
+                return incremental_effect(chunks, mx.eval, rate, emit)
             wav = self.collect(chunks, mx.eval)
         finally:
             chunks.close()

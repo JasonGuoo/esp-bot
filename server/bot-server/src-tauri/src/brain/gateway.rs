@@ -11,10 +11,11 @@ use tokio_tungstenite::{accept_hdr_async_with_config, tungstenite::{handshake::s
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use super::{Brain, TurnInput, TurnOutput, media, plain_audio};
 
+use super::voice_pipe;
 mod segments;
 mod io;
 mod jobs;
-mod interruption;
+pub(super) mod interruption;
 
 // One S31 playback queue (12 x 20 ms). A ready, receipt-gated TCP
 // stream can absorb a short lead. Schedule one frame per select so Stop
@@ -23,6 +24,14 @@ fn prime_pcm_clock(clock: &mut tokio::time::Interval, plain: bool, receipts: boo
     if plain && receipts && sent < 12 {
         clock.reset_immediately();
     }
+}
+
+// Recover scheduling jitter only on successful TCP sends after the lead.
+// Cap overdue ticks at eleven more frames. Never accumulate unlimited credit
+// across a stall or spin on an empty producer or a full writer.
+fn pcm_next_tick(tick: tokio::time::Instant, now: tokio::time::Instant) -> tokio::time::Instant {
+    let period = Duration::from_millis(20);
+    tick + period + now.saturating_duration_since(tick).saturating_sub(11 * period)
 }
 
 pub const PATH: &str = "/v3/brain/ws";
@@ -293,7 +302,7 @@ fn slow_ack_deadline(live_voice: bool, now: Instant, opened: Instant, last: Opti
 }
 
 #[derive(Clone, Debug)]
-struct DeviceOutput { images:bool, audio:bool, presentation:bool, live:bool }
+struct DeviceOutput { images:bool, audio:bool, presentation:bool, live:bool, pcm_stream:bool, endpoint:bool }
 
 impl DeviceOutput {
     fn negotiate(payload: &Value) -> Result<Option<Self>, String> {
@@ -313,7 +322,7 @@ impl DeviceOutput {
         let presentation=output.pointer("/presentation/version").and_then(Value::as_u64)==Some(1)
             && output.pointer("/presentation/frame_ack").and_then(Value::as_bool)==Some(true);
         let live = presentation && output["live_turns"] == true;
-        Ok(Some(Self {images,audio,presentation,live}))
+        Ok(Some(Self {images,audio,presentation,live,pcm_stream:live && audio && output["pcm_stream"]==1,endpoint:live && output["endpoint_v1"]==true}))
     }
 
     fn confirmed(&self) -> Value {
@@ -323,6 +332,7 @@ impl DeviceOutput {
             json!({"version":1,"audio":self.audio,"cards":["text"]})
         };
         if self.presentation {value["presentation"]=json!({"version":1,"max_segments":64,"max_duration_ms":120000,"frame_ack":true});}
+        if self.pcm_stream {value["pcm_stream"]=json!(1);}
         if self.live { value["live_turns"] = json!(true); }
         value
     }
@@ -414,7 +424,7 @@ impl Engagement {
 struct RequestFrame {v:u8,#[serde(rename="type")]kind:String,id:String,method:String,#[serde(default)]payload:Value}
 
 pub(super) enum TurnUpdate {
-    Sentence { turn_id:String, plan:super::presentation::PresentationPlan, segment:Box<super::orchestration::PreparedSegment>, acknowledgement:bool },
+    Sentence { stream:Option<voice_pipe::Reader>, turn_id:String, plan:super::presentation::PresentationPlan, segment:Box<super::orchestration::PreparedSegment>, acknowledgement:bool },
     Completed(Box<Completed>),
 }
 
@@ -460,6 +470,7 @@ impl DisplayResult {
     }
 }
 struct Playback {
+    stream:Option<voice_pipe::Reader>,
     probe_started:bool,
     turn_id:String, stream_id:u32, token:RuntimeToken, pcm:Vec<u8>, offset:usize, sequence:u32,
     hardware_receipts:bool, ready:bool, sent_complete:bool, hardware_started:bool, transport_failed:bool,
@@ -1049,7 +1060,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                 // Keep the exact lease for its terminal hardware receipt. Do
                 // not drop `plain` and silently switch this turn to WSS PCM.
             },
-            _=audio_clock.tick(), if playback.is_some()=>{
+            scheduled=audio_clock.tick(), if playback.is_some()=>{
                 let clip=playback.as_mut().ok_or("playback_missing")?;
                 if clip.expired() {
                     let event=json!({"v":3,"type":"event","event":"audio.cancelled",
@@ -1063,6 +1074,19 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                 // A new client reserves its one hardware queue before any TCP
                 // samples leave the Mac. WSS and PCM use independent sockets.
                 if !clip.ready || clip.sent_complete {continue;}
+                if let Some(stream)=&clip.stream {
+                    match stream.refresh(&mut clip.pcm) {
+                        Ok(true)=>clip.stream=None,
+                        Ok(false)=>{},
+                        Err(())=>{
+                            let mut event=clip.transport_lost();
+                            event["code"]=json!("partial_tts_stream_failed");
+                            send(&mut socket,Message::Text(event.to_string())).await?;
+                            continue;
+                        }
+                    }
+                }
+                if !voice_pipe::Reader::can_send(clip.pcm.len()-clip.offset,clip.stream.is_none()){continue;}
                 let end=(clip.offset+640).min(clip.pcm.len());
                 let frame=media::output_frame(clip.stream_id,clip.sequence,&clip.pcm[clip.offset..end]);
                 if let Some(transport)=plain.as_mut() {
@@ -1088,7 +1112,11 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                 }
                 clip.offset=end;clip.sequence+=1;
                 if clip.offset < clip.pcm.len() {
-                    prime_pcm_clock(&mut audio_clock, plain.is_some(), clip.hardware_receipts, clip.sequence);
+                    if plain.is_some() && clip.hardware_receipts && clip.sequence > 12 {
+                        audio_clock.reset_at(pcm_next_tick(scheduled, tokio::time::Instant::now()));
+                    } else {
+                        prime_pcm_clock(&mut audio_clock, plain.is_some(), clip.hardware_receipts, clip.sequence);
+                    }
                 }
                 if clip.offset==clip.pcm.len(){
                     let complete=json!({"v":3,"type":"event","event":"audio.complete","stream_id":clip.stream_id,"runtime":clip.token});
@@ -1139,7 +1167,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
             Some(update)=completion_rx.recv(), if !delivery.as_ref().is_some_and(|d|
                 d.live_content && (d.current.is_some() || !d.pending.is_empty()))=>{
                 let completed = match update {
-                    TurnUpdate::Sentence { turn_id, plan, segment, acknowledgement } => {
+                    TurnUpdate::Sentence { stream, turn_id, plan, segment, acknowledgement } => {
                         let Some(turn) = active.as_mut().filter(|a| a.turn_id == turn_id) else { continue };
                         let Some(session) = engagement.as_ref() else { continue };
                         // The slow "听到了" must not play over a result that is this turn's first segment.
@@ -1166,6 +1194,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                         } else {
                             turn.prefix.push(speech);
                         }
+                        next.stream=stream;
                         next.live_content = true;
                         next.total_sent = index - 1;
                         next.request_id = turn.request_id.clone();
@@ -1197,7 +1226,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                 send(&mut socket,Message::Text(json!({"v":3,"type":"response","id":completed.id,"ok":true,"runtime":completed.token,
                                     "payload":{"control_requested":code,"presentation_pending":true}}).to_string())).await?;
                                 send(&mut socket,Message::Text(json!({"v":3,"type":"event","event":"session.expired","runtime":completed.token,"code":code}).to_string())).await?;
-                                brain.emit("device.control_requested",Some(&completed.turn_id),json!({"device_id":device_id,"action":code}));
+                                brain.emit("device.control_requested",Some(&completed.turn_id),json!({"device_id":device_id,"action":code,"code":code}));
                                 continue;
                             }
                             if let Some(session)=engagement.as_mut(){session.input_failures=0;}
@@ -1326,7 +1355,7 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                             if let Some(pcm)=pcm {
                                 playback_receipt=None;
                                 let now=Instant::now();
-                                playback=Some(Playback{probe_started:false,turn_id:completed.turn_id,stream_id,token:completed.token,pcm,offset:0,sequence:0,
+                                playback=Some(Playback{stream:None,probe_started:false,turn_id:completed.turn_id,stream_id,token:completed.token,pcm,offset:0,sequence:0,
                                     hardware_receipts,ready:!hardware_receipts,sent_complete:false,hardware_started:false,transport_failed:false,
                                     created:now,ready_at:if hardware_receipts{None}else{Some(now)},
                                     ready_timeout:Duration::from_secs(if display_result.as_ref().is_some_and(|r|r.image.is_some()){30}else{5})});
@@ -1449,6 +1478,16 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                     answer_pending_commit(&mut socket,&mut pending_commit,&error).await?;
                     let _=send(&mut socket,Message::Text(json!({"v":3,"type":"error","code":error,"runtime":token}).to_string())).await;
                 } else {
+                    if pending_commit.is_none() && engagement.as_ref().and_then(|e|e.output.as_ref()).is_some_and(|o|o.endpoint) {
+                        if let Some((capture,token))=audio.as_mut() {
+                            if capture.endpoint_hint() {
+                                let hint=json!({"v":3,"type":"event","event":"audio.endpoint","runtime":token,
+                                    "stream_id":capture.stream_id,"frames":capture.sequence});
+                                send(&mut socket,Message::Text(hint.to_string())).await?;
+                                brain.emit("device.endpoint_hint",None,json!({"stream_id":capture.stream_id}));
+                            }
+                        }
+                    }
                     // Opening the next transport does not dismiss the last
                     // result. Only actual, authorized new speech does.
                     display_result=None;
@@ -1612,6 +1651,14 @@ async fn serve_peer(stream:TcpStream,acceptor:TlsAcceptor,brain:Arc<Brain>,mut s
                                     context=None;first_speech=None;
                                     if frame.method=="session.close"{engagement=None;}
                                     Ok(json!({"cancelled":true}))
+                                },
+                                "audio.capture_ready"=>{
+                                    let (capture,token)=audio.as_ref().ok_or("audio_session_required")?;
+                                    if parse_runtime(&frame.payload)?!=*token || stream_id(&frame.payload)?!=capture.stream_id {
+                                        return Err("audio_session_mismatch".into());
+                                    }
+                                    brain.emit("device.capture_ready",None,json!({"stream_id":capture.stream_id}));
+                                    Ok(json!({"accepted":true}))
                                 },
                                 "audio.pause"=>{
                                     let session=engagement.as_ref().ok_or("explicit_session_required")?;
@@ -2209,6 +2256,7 @@ async fn begin_foreground_turn(
         *fence = fence.saturating_add(1);
         pending_preps.clear();
     }
+    let capture_id=audio.as_ref().map(|(capture,_)|capture.stream_id);
     let (candidate, wav, input_error) = if from_audio {
         let (mut capture, _) = audio.take().ok_or("audio_session_required")?;
         let candidate = capture.candidate.take();
@@ -2227,6 +2275,7 @@ async fn begin_foreground_turn(
     let turn_brain = Arc::clone(brain);
     let tx = completion_tx.clone();
     let completion_id = id.clone();
+    let pcm_stream=from_audio && session.output.as_ref().is_some_and(|o|o.pcm_stream);
     let live_output = session.output.as_ref().filter(|o| o.live && o.audio).map(|_| tx.clone());
     *first_speech = Some(FirstSpeech { token, admitted: Instant::now(), device_commit_ms, vad_end_ms, sound_recorded: false });
     let supplement = supplement.take().filter(|(previous, _)| token.directly_follows(*previous)).map(|(_, item)| item);
@@ -2247,7 +2296,7 @@ async fn begin_foreground_turn(
         let result = match input_error {
             Some(error) => Err(error),
             None => turn_brain.turn_with(input, false, super::DeviceWork {
-                output: live_output, dialogue, candidate, supplement, ack_deadline, context: shared_context, device_id:Some(current_device_id), sleep_supported,
+                output: live_output, pcm_stream, dialogue, candidate, supplement, ack_deadline, context: shared_context, device_id:Some(current_device_id), sleep_supported,
                 spoken_device: audio_requested && compact,
             }).await,
         };
@@ -2267,7 +2316,7 @@ async fn begin_foreground_turn(
             processing_time: started.elapsed(), result,
         }))).await;
     });
-    brain.emit("device.turn.started", Some(&started_id), json!({"device_id": device_id}));
+    brain.emit("device.turn.started", Some(&started_id), json!({"device_id": device_id,"stream_id":capture_id}));
     *active = Some(ActivePeer {
         turn_id: started_id, request_id: accepted_id.clone(), token, task: TurnTask(task),
         prefix: Vec::new(), acknowledgement_sent: false, lead_sent: false,
@@ -2530,6 +2579,20 @@ mod tests {
         assert!(!brain.tasks.output_active("retired-output").unwrap());
         assert!(brain.tasks.output_active("next-output").unwrap());
         brain.stop().await.unwrap();
+    }
+
+    #[test]
+    fn pcm_recovers_late_ticks_without_unbounded_catchup() {
+        let start = tokio::time::Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(pcm_next_tick(start,start+ms(12)),start+ms(20));
+        let now = start+ms(3000);
+        let mut next = start;
+        for _ in 0..12 {
+            assert!(next <= now);
+            next = pcm_next_tick(next,now);
+        }
+        assert_eq!(next,now+ms(20));
     }
 
     #[tokio::test]

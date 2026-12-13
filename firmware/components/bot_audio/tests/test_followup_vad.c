@@ -101,5 +101,32 @@ int main(void)
     assert(!bot_audio_tail_quiet(&w, true, BOT_PCM_SOFT, 80));
     assert(!bot_audio_tail_quiet(&w, false, BOT_PCM_QUIET, 80));
     assert(!w.partial && !w.partial_active);
+    /* S31 incident: 400 ms voice, 900 ms low level, then a soft
+     * continuation. The AFE stays high through the entire pause. */
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        bot_onset_energy_t gate = {0};
+        bool active = false;
+        int edges = 0, ends = 0;
+        for (int ms = 10; ms <= 2400; ms += 10) {
+            int amplitude = ms <= 400 ? 300 : (ms > 1300 && ms <= 1800 ? 200 : 100);
+            if (scenario == 1) amplitude = ms <= 500 ? 200 : 100;
+            if (scenario == 2) amplitude = ms % 120 == 0 ? 400 : 100;
+            int16_t samples[] = {amplitude, -amplitude};
+            bot_pcm_level_t level = bot_audio_pcm_level(samples, 2);
+            int64_t now = ms * 1000;
+            bot_audio_observe_input(&gate, level, active, now, 160);
+            if (ms % 30) continue;
+            bool vad = scenario != 3 && !(scenario == 4 && ms >= 1050 && ms < 1410);
+            bool next = bot_audio_endpoint(&gate, vad, true, active, now);
+            edges += next && !active;
+            ends += !next && active;
+            active = next;
+            if (scenario == 0 && ms >= 300 && ms <= 1800) assert(active);
+            if (scenario == 4 && ms == 1500) assert(active);
+        }
+        if (scenario == 2 || scenario == 3) assert(!edges);
+        else assert(edges == 1);
+        if (scenario == 1) assert(ends == 1);
+    }
     return 0;
 }

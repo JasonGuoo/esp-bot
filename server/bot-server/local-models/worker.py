@@ -250,7 +250,10 @@ class Worker:
         frames = audio[: (count // 320) * 320].reshape(-1, 320)
         frame_rms = np.sqrt(np.mean(frames * frames, axis=1, dtype=np.float64))
         activity = float(np.mean(frame_rms >= 10 ** (-42.0 / 20.0)))
-        if dbfs < (-42.0 if speaker else -55.0) or activity < (0.15 if speaker else 0.02):
+        soft_activity = float(np.mean(frame_rms >= 10 ** (-48.0 / 20.0)))
+        weak = not speaker and activity < 0.02
+        if dbfs < (-42.0 if speaker else -55.0) or (activity < (0.15 if speaker else 0.02)
+                                                    and (speaker or soft_activity < 0.12)):
             fail("audio_too_quiet", "The audio did not pass the minimum signal-energy gate.")
         if clipped > (0.02 if speaker else 0.10):
             fail("audio_clipped", "The audio has too many clipped samples.")
@@ -260,6 +263,7 @@ class Worker:
             "clipped_fraction": round(clipped, 6),
             "removed_dc_offset": round(dc_offset, 6),
             "active_energy_fraction": round(activity, 6),
+            "weak_input": weak,
             "screening": "energy_gate_only",
             "single_speaker_verified": False,
         }
@@ -287,6 +291,11 @@ class Worker:
                 fail("unsupported_language", "RMA Qwen uses automatic language detection.")
             audio, quality = self._audio(payload)
             import numpy as np
+            # Keep the original quality metrics. Use bounded headroom only
+            # for ASR, never change the signal used for speaker recognition.
+            gain = min(8.0, 0.90 / max(float(np.max(np.abs(audio))), 1e-6))
+            if gain > 1.0:
+                audio *= gain
             pcm = (np.clip(audio, -1.0, 1.0 - 1.0 / 32768.0) * 32768.0).astype("<i2").tobytes()
             result = self.rma_asr.transcribe(pcm)
             text = result["text"].strip()
@@ -584,20 +593,23 @@ class Worker:
             fail("tts_rate_invalid", "Speech rate must be an integer between 100 and 260.")
         if self.robot is not None and not self.robot_failure:
             try:
-                wav = self.robot.synthesize(text, rate)
+                emit = getattr(self, "_pcm_emit", None)
+                wav = self.robot.synthesize(text, rate, emit) if emit else self.robot.synthesize(text, rate)
                 _, frames = pcm_from_wav(wav, MAX_TTS_SECONDS)
                 from qwen_robot import VOICE
                 return {
                     "wav_base64": base64.b64encode(wav).decode("ascii"), "sample_rate": SAMPLE_RATE,
                     "channels": 1, "format": "pcm_s16le", "container": "wav",
                     "duration_ms": round(frames * 1000 / SAMPLE_RATE),
-                    "voice": VOICE, "backend": "qwen3_mlx_robot", "streaming": False,
+                    "voice": VOICE, "backend": "qwen3_mlx_robot", "streaming": emit is not None,
                 }
             except ServiceError as exc:
-                if exc.code == "tts_output_too_large":
+                if emit or exc.code == "tts_output_too_large":
                     raise
                 self.robot_failure = exc.code
             except Exception:
+                if emit:
+                    raise
                 self.robot_failure = "tts_robot_failed"
             self.robot.unload()
         if self._kokoro_wanted():
@@ -902,7 +914,18 @@ def main() -> int:
             payload = request.get("payload", {})
             if not isinstance(payload, dict):
                 fail("invalid_payload", "Payload must be a JSON object.")
-            result = worker.dispatch(op, payload)
+            offset = 0
+            def publish(block):
+                nonlocal offset
+                protocol.write(json.dumps({"id": request_id, "offset": offset,
+                                           "pcm": base64.b64encode(block).decode("ascii")}) + "\n")
+                protocol.flush()
+                offset += len(block)
+            worker._pcm_emit = publish if op == "tts" and payload.pop("pcm_stream", False) is True else None
+            try:
+                result = worker.dispatch(op, payload)
+            finally:
+                worker._pcm_emit = None
             response = {"id": request_id, "ok": True, "result": result}
         except ServiceError as exc:
             response = {"id": request_id, "ok": False, "error": {"code": exc.code, "message": exc.message}}

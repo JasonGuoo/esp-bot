@@ -23,7 +23,7 @@ use super::Brain;
 pub const ESCALATE_MARK: &str = "〔转交〕";
 pub const PROVIDER_ID: &str = "xiaodai-core";
 
-// The device starts a frozen sentence only after its complete WAV is ready.
+// Each spoken segment is frozen before either incremental or whole-WAV playback.
 // Ask for a short independent thought without slicing speech or changing tags.
 const SPOKEN_OPENING: &str = "本轮要现场朗读。日常原理直接讲，查证和实际操作遵守工具规则。\
 开头尽量简短完整，接着眼前这句话自然说，句意完整处用句号。需要解释时再展开。\
@@ -561,6 +561,8 @@ fn expression_id(expression:&str) -> &'static str {
 fn complete_sentence(sentence:&str) -> bool { sentence.trim_end().ends_with(SENTENCE_ENDS) }
 
 pub(super) struct LiveSpeech<'a> {
+    pub pcm_stream:bool,
+    prefix:Option<super::voice_pipe::Reader>,
     output: Option<tokio::sync::mpsc::Sender<super::gateway::TurnUpdate>>,
     context: super::presentation::PlanContext,
     sources: &'a [String],
@@ -585,8 +587,16 @@ pub(super) struct LiveSpeech<'a> {
 impl<'a> LiveSpeech<'a> {
     pub fn new(output: Option<tokio::sync::mpsc::Sender<super::gateway::TurnUpdate>>,
                context: super::presentation::PlanContext, sources: &'a [String], reservation:Option<Reservation>) -> Self {
-        Self { output, context, sources, sent:0, spoken:Vec::new(), activation_scope:None, ack_deadline:None, evening:false, supplement:false, luna_input:None, tools:None, device_control:None, tool_started:false, reservation,
+        Self { pcm_stream:false,prefix:None,output, context, sources, sent:0, spoken:Vec::new(), activation_scope:None, ack_deadline:None, evening:false, supplement:false, luna_input:None, tools:None, device_control:None, tool_started:false, reservation,
             origin:std::time::Instant::now(), marks:BTreeMap::new() }
+    }
+
+    /// Reserve a streaming producer per eligible segment. The planner
+    /// keeps the last slot for a possible partial outcome.
+    fn stream_pipe(&self, index:usize, max_segments:usize)
+        -> Option<(super::voice_pipe::Writer,tokio::sync::oneshot::Receiver<super::voice_pipe::Reader>)> {
+        (self.pcm_stream && self.output.is_some() && index < max_segments.saturating_sub(1))
+            .then(super::voice_pipe::open)
     }
 
     /// Before anything was said the turn escalates. After that, the answer ends
@@ -639,13 +649,14 @@ impl<'a> LiveSpeech<'a> {
                      scene:super::scene::Scene, output:&tokio::sync::mpsc::Sender<super::gateway::TurnUpdate>) -> Result<bool,String> {
         // A bounded queue that waits: the gateway already serialises delivery on receipts.
         let Ok(Ok(slot))=tokio::time::timeout(LIVE_QUEUE_WAIT,output.reserve()).await else {return Ok(false)};
+        let stream=if acknowledgement {None} else {self.prefix.clone()};
         let cache=HashMap::from([(text.to_owned(),audio.clone())]);
         let (plan,mut parts,warnings)=brain.prepare_presentation(self.context.clone(),scene,None,
-            &[],"",true,self.sources,None,Some(&cache)).await?;
-        if !warnings.is_empty() || parts.len()!=1 || parts[0].scene.speech!=text || plan.segments[0].speech_asset_id.is_none() {
+            &[],"",stream.is_none(),self.sources,None,Some(&cache)).await?;
+        if !warnings.is_empty() || parts.len()!=1 || parts[0].scene.speech!=text || (stream.is_none() && plan.segments[0].speech_asset_id.is_none()) {
             return Ok(false);
         }
-        slot.send(super::gateway::TurnUpdate::Sentence {turn_id:turn_id.into(),plan,segment:Box::new(parts.remove(0)),acknowledgement});
+        slot.send(super::gateway::TurnUpdate::Sentence {turn_id:turn_id.into(),plan,segment:Box::new(parts.remove(0)),stream,acknowledgement});
         Ok(true)
     }
 
@@ -690,7 +701,9 @@ impl Brain {
                 core.respond_stateless(messages,cancel).ok_or("brain_core_busy")?
             } else {
                 let mut owner=self.fast.owner.lock().map_err(|_|"brain_core_owner_lock")?;
-                let turn=if claim.is_some() {core.respond_messages(messages,cancel)} else {core.respond_fresh(messages,cancel)};
+                let turn=if speak && live.pcm_stream && live.output.is_some() {
+                    core.respond_spoken(messages,cancel,claim.is_some())
+                } else if claim.is_some() {core.respond_messages(messages,cancel)} else {core.respond_fresh(messages,cancel)};
                 *owner=lane.as_ref().map(|l|(turn_id.to_owned(),Arc::downgrade(l)));
                 turn
             }
@@ -701,6 +714,11 @@ impl Brain {
         tokio::pin!(deadline);
         let voice = self.models.voice().map(str::to_owned);
         let mut tts = FuturesOrdered::new();
+        // Poll only the head. Even a warm second worker cannot overtake a
+        // slow first one or release a later sentence after a failed prefix.
+        let mut prefixes = std::collections::VecDeque::new();
+        let mut drained = 0usize;
+        let mut prefix_sent = false;
         let mut prefetch_prefix=true;
         let mut audio = HashMap::new();
         let mut sentences: Vec<String> = Vec::new();
@@ -717,6 +735,8 @@ impl Brain {
                 event = turn.next(), if done.is_none() => match event {
                     None => return Err("brain_core_closed".into()),
                     Some(xd::Event::Tool(call)) => {
+                        let tool_start=std::time::Instant::now();
+                        self.emit("brain.tool_started",Some(turn_id),json!({"elapsed_ms":live.origin.elapsed().as_millis() as u64}));
                         live.tool_started=true;
                         tool_calls+=1;
                         if call.is_cancelled() || tool_calls>12 || live.device_control.is_some() {
@@ -726,7 +746,7 @@ impl Brain {
                         let (receipt,control)=if let Some(scope)=live.tools.as_ref() {
                             super::luna_tools::execute(self,scope,&call.name,call.arguments.clone(),transcript).await
                         }else{(json!({"stage":"unavailable","code":"tool_scope_missing"}),None)};
-                        self.emit("assistant.receipt",Some(turn_id),json!({"tool":call.name,"receipt":receipt}));
+                        self.emit("assistant.receipt",Some(turn_id),json!({"tool":call.name,"receipt":receipt,"elapsed_ms":tool_start.elapsed().as_millis() as u64}));
                         if self.memory.journal_receipt(turn_id,"luna_tool",receipt.clone(),&format!("luna-tool-{turn_id}-{tool_calls}")).is_err(){self.emit("tool.receipt.failed",Some(turn_id),json!({"code":"receipt_store_failed"}));}
                         if !call.is_cancelled(){live.device_control=control;}
                         call.respond(receipt,true);
@@ -744,6 +764,12 @@ impl Brain {
                         if tool_evidence.len()<32 {tool_evidence.push(evidence);}
                     },
                     Some(xd::Event::FirstToken { route, ms }) => {
+                        let stats=core.codex().input_stats();
+                        if route.starts_with("codex/") && stats.submitted>luna_before {
+                            if let Some(elapsed)=stats.start_rpc_ms {
+                                self.emit("luna.start_rpc",Some(turn_id),json!({"elapsed_ms":elapsed}));
+                            }
+                        }
                         live.ack_deadline=None;
                         // Same content-free milestone the OpenCode harness emits.
                         self.emit("harness_first_text", Some(turn_id), json!({"route_id":route,"elapsed_ms":ms,"engine":PROVIDER_ID}));
@@ -767,7 +793,19 @@ impl Brain {
                         if speak && prefetch_prefix {
                             let (models, voice, sentence) = (std::sync::Arc::clone(&self.models), voice.clone(), text.clone());
                             let op=if sentences.is_empty() {"tts_first"} else {"tts"}; // the first sentence never queues behind the rest
-                            tts.push_back(async move { let r = models.call(op, json!({"text":sentence,"voice":voice})).await; (sentence, expression, r) });
+                            let writer=live.stream_pipe(sentences.len(),self.config.presentation.max_segments)
+                                .map(|(writer,rx)| {
+                                    prefixes.push_back(Some(rx));
+                                    writer
+                                });
+                            tts.push_back(async move {
+                                let payload=json!({"text":sentence,"voice":voice});
+                                let r=match writer {
+                                    Some(writer)=>models.synthesize_live(op,payload,writer).await,
+                                    None=>models.call(op,payload).await,
+                                };
+                                (sentence, expression, r)
+                            });
                         }
                         sentences.push(text);
                         expressions.push(expression);
@@ -794,11 +832,29 @@ impl Brain {
                         return live.escalate("core_failed",turn_id,&audio);
                     }
                 },
+                reader = async {prefixes.front_mut().unwrap().as_mut().unwrap().await},
+                    if prefixes.front().is_some_and(Option::is_some) => {
+                    *prefixes.front_mut().unwrap()=None;
+                    if let Ok(reader)=reader {
+                        live.mark("first_tts_audio");
+                        self.emit("tts.prefix",Some(turn_id),json!({"index":drained,"elapsed_ms":live.origin.elapsed().as_millis() as u64}));
+                        live.prefix=Some(reader);
+                        live.ready(self,turn_id,&sentences[drained],expressions[drained],&Value::Null).await?;
+                        live.prefix=None;
+                        prefix_sent=live.sent>drained;
+                    }
+                }
                 Some((sentence, expression, result)) = tts.next(), if !tts.is_empty() => {
+                    let streamed=std::mem::take(&mut prefix_sent);
+                    prefixes.pop_front();
+                    drained+=1;
                     if let Ok(value)=result {
                         live.mark("first_tts_audio");
-                        live.ready(self,turn_id,&sentence,expression,&value).await?;
+                        if !streamed {live.ready(self,turn_id,&sentence,expression,&value).await?;}
                         audio.insert(sentence,value);
+                    } else if streamed {
+                        turn.cancel();
+                        return Err("partial_tts_stream_failed".into());
                     } else { live.output=None; }
                 }
                 _ = &mut ack_delay, if live.ack_deadline.is_some() && done.is_none() && sentences.is_empty() => {
@@ -1052,6 +1108,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn third_segment_streams_before_eof_without_using_last_slot() {
+        use base64::{Engine,engine::general_purpose::STANDARD};
+        use super::super::{gateway::TurnUpdate,presentation::PlanContext};
+        let dir=std::env::temp_dir().join(format!("xiaodai-clause-{}",uuid::Uuid::new_v4()));
+        let brain=Brain::new(dir.clone(),None,Arc::new(|_|{})).unwrap();
+        let context=PlanContext{household_id:"home".into(),daily_conversation_id:"day".into(),
+            conversation_turn_id:"source".into(),task_id:None};
+        let (tx,mut rx)=tokio::sync::mpsc::channel(1);
+        let mut live=LiveSpeech::new(Some(tx),context,&[],None);
+        assert!(live.stream_pipe(0,4).is_none());
+        live.pcm_stream=true;
+        let mut producers=Vec::new();
+        for (i,sentence) in ["两边机翼不太对称，","或者机头偏了。","把飞机放平看看两边机翼是不是一样宽。"].iter().enumerate() {
+            let (mut writer,prefix)=live.stream_pipe(i,4).unwrap();
+            let pcm=vec![i as u8+1;7680];
+            writer.push(&json!({"offset":0,"pcm":STANDARD.encode(&pcm)})).unwrap();
+            live.prefix=Some(prefix.await.unwrap());
+            live.ready(&brain,"example",sentence,"happy",&Value::Null).await.unwrap();
+            live.prefix=None;
+            let TurnUpdate::Sentence{stream:Some(reader),segment,..}=rx.try_recv().unwrap() else {panic!("missing stream")};
+            let mut data=Vec::new();
+            assert!(!reader.refresh(&mut data).unwrap());
+            assert_eq!(data,pcm);
+            assert_eq!(segment.scene.speech,*sentence);
+            producers.push(writer);
+        }
+        assert_eq!(live.sent,3);
+        assert!(live.stream_pipe(3,4).is_none());
+        live.output=None;
+        assert!(live.stream_pipe(0,4).is_none());
+        drop(producers);
+        brain.stop().await.unwrap();
+        drop(brain);
+        let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn live_speech_freezes_only_an_ordered_independent_prefix() {
         use base64::{Engine, engine::general_purpose::STANDARD};
         use super::super::{gateway::TurnUpdate,media, presentation::PlanContext};
@@ -1069,7 +1162,7 @@ mod tests {
         assert_eq!(speech.sent,0);
         assert!(matches!(speech.escalate("core_failed","example",&HashMap::new()),Ok(FastResult::Escalate(_))));
         speech.ready(&brain,"example","小猫找到了帽子。","excited",&wav).await.unwrap();
-        let TurnUpdate::Sentence{turn_id,plan,segment,acknowledgement:false}=events.try_recv().unwrap() else {panic!("missing early speech")};
+        let TurnUpdate::Sentence{turn_id,plan,segment,acknowledgement:false,..}=events.try_recv().unwrap() else {panic!("missing early speech")};
         assert_eq!(turn_id,"example");
         assert_eq!(segment.scene.speech,"小猫找到了帽子。");
         assert_eq!(segment.scene.expression,"excited","the sentence's own emotion, not a stamped happy");

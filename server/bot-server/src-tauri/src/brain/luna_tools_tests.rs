@@ -57,6 +57,28 @@ fn connector_with_failure(action:Value,fail_after_tool:bool)->fast_responder::co
 }
 
 #[tokio::test]
+async fn stale_goodbye_proposal_cannot_close_a_new_question() {
+    for text in ["我折的纸飞机总是往左转，怎么办？","我折的纸飞机总是往左转怎么办","按刚才说的办吧","先别说再见"] {
+        let dir=std::env::temp_dir().join(format!("xiaodai-stale-end-{}",uuid::Uuid::new_v4()));
+        let events=Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen=events.clone();
+        let brain=Brain::new(dir.clone(),None,Arc::new(move|e|seen.lock().unwrap().push(e))).unwrap();
+        brain.accepting.store(true,std::sync::atomic::Ordering::Release);
+        brain.fast.use_codex_connector(connector(json!({"capability_id":"device.end_conversation","parameters":{}})));
+        let input:TurnInput=serde_json::from_value(json!({"turn_id":"still-talking","conversation_id":"new-activation","text":text,"speak":false})).unwrap();
+        let result=tokio::time::timeout(std::time::Duration::from_secs(8),brain.turn_with(input,false,DeviceWork{
+            device_id:Some("bot".into()),sleep_supported:true,..Default::default()})).await.unwrap().unwrap();
+        assert_eq!(result.device_control,None,"{text}");
+        assert!(events.lock().unwrap().iter().any(|e| e["kind"]=="assistant.receipt" &&
+            e.to_string().contains("current_turn_not_farewell")));
+        assert!(result.scene.speech.contains("收到执行器的回执了"));
+        brain.stop().await.unwrap();
+        drop(brain);
+        let _=std::fs::remove_dir_all(dir);
+    }
+}
+
+#[tokio::test]
 async fn tool_scope_and_parameters_are_checked(){
     let cases=[
         (json!({"capability_id":"device.sleep","parameters":{}}),true,true,Some(DeviceControl::Sleep)),
@@ -75,7 +97,8 @@ async fn tool_scope_and_parameters_are_checked(){
         let brain=Brain::new(dir.clone(),None,Arc::new(move|e|seen.lock().unwrap().push(e))).unwrap();
         brain.accepting.store(true,std::sync::atomic::Ordering::Release);
         brain.fast.use_codex_connector(connector(action.clone()));
-        let input:TurnInput=serde_json::from_value(json!({"turn_id":"tools-test","conversation_id":"tools-activation","text":"按刚才说的办吧","speak":false})).unwrap();
+        let text=if expected==Some(DeviceControl::EndConversation) {"好了，先不聊了，下回再见。"} else {"按刚才说的办吧"};
+        let input:TurnInput=serde_json::from_value(json!({"turn_id":"tools-test","conversation_id":"tools-activation","text":text,"speak":false})).unwrap();
         let result=tokio::time::timeout(std::time::Duration::from_secs(8),brain.turn_with(input,false,DeviceWork{
             device_id:device.then(||"bot".into()),sleep_supported:supported,..Default::default()})).await.unwrap().unwrap();
         assert_eq!(result.device_control,expected,"{action}");

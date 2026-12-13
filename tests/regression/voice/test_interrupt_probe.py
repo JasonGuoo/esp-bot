@@ -50,12 +50,17 @@ class InterruptProbeTests(unittest.TestCase):
                         dict(role='interrupt', start_ms=1000, end_ms=2000, start_mono=1)]
         self.server = [dict(kind='device.turn.started', at_ms=2050),
                        dict(kind='turn.understood', at_ms=2100),
-                       dict(kind='device.audio', status='started', at_ms=2300),
+                       dict(kind='device.audio', status='started', at_ms=2300, device_vad_end_to_write_ms=400),
                        dict(kind='device.audio', status='finished', at_ms=2900),
                        dict(kind='device.turn.completed', at_ms=3000),
-                       dict(kind='device.activity', phase='listening', at_ms=3050)]
+                       dict(kind='device.activity', phase='listening', at_ms=3050),
+                       dict(kind='device.capture_ready', at_ms=3090)]
         self.device = [dict(kind='barge.in', host_monotonic=1.2, device_ms=99900),
                        dict(kind='playback.failed', host_monotonic=1.3, device_ms=100010)]
+
+    def test_ack_only_cannot_pass_as_answer(self):
+        self.server[2].pop("device_vad_end_to_write_ms")
+        self.assertFalse(assess(self.scene,self.server,self.device,self.stimuli)["response_candidate"])
 
     def test_initial_activation_requires_both_transport_and_microphone(self):
         listening = [{'kind': 'device.activity', 'phase': 'listening'}]
@@ -81,6 +86,8 @@ class InterruptProbeTests(unittest.TestCase):
         result = assess({'id': 'plain'}, rows, [], self.stimuli[:1])
         self.assertFalse(result['transport_candidate'])
         rows += [dict(kind='device.activity', phase='listening', at_ms=3300)]
+        self.assertFalse(assess({'id':'plain'}, rows, [], self.stimuli[:1])['transport_candidate'])
+        rows += [dict(kind='device.capture_ready', at_ms=3350)]
         result = assess({'id': 'plain'}, rows, [], self.stimuli[:1])
         self.assertTrue(result['transport_candidate'])
 

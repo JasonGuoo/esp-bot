@@ -85,6 +85,14 @@ pub fn event(event: &Value) {
             entry[key] = json!(value);
         }
     }
+    if matches!(event["kind"].as_str(),Some("device.capture_ready"|"device.turn.started"|"device.audio"|"device.endpoint_hint")) {
+        if let Some(id)=event["payload"]["stream_id"].as_u64(){entry["stream_id"]=json!(id);}
+    }
+    if event["kind"]=="device.audio" {
+        for key in ["device_monotonic_ms", "bytes_reported"] {
+            if let Some(n)=event["payload"][key].as_u64(){entry[key]=json!(n);}
+        }
+    }
     for key in ["elapsed_ms", "prepare_ms", "context_turns", "device_commit_to_ack_ms", "attempt", "safe_to_fallback"] {
         let value = if !event[key].is_null() { &event[key] } else { &event["payload"][key] };
         if value.is_u64() || value.is_boolean() { entry[key] = value.clone(); }

@@ -786,10 +786,9 @@ static void capture_worker(void *context)
          * AGC-amplified noise or earlier playback cannot authorize an onset. */
         bot_pcm_level_t level = capture_ready ?
             bot_audio_pcm_level(a->mono_capture, a->capture_samples) : BOT_PCM_QUIET;
-        a->onset.quiet_tail = bot_audio_tail_quiet(&a->onset.tail,
-            capture_ready && a->afe_speech && !interrupt_capture, level, a->capture_samples);
-        if (level == BOT_PCM_LOUD) {
-            bot_audio_observe_loud_block(&a->onset, observed, a->capture_samples);
+        bot_audio_observe_input(&a->onset, level,
+            capture_ready && a->afe_speech && !interrupt_capture, observed, a->capture_samples);
+        if (level == BOT_PCM_LOUD || (level == BOT_PCM_SOFT && a->onset.sustained_samples >= 800)) {
             if (!a->afe_speech && !interrupt_capture)
                 emit(a, (bot_audio_event_t){.kind=BOT_AUDIO_EVENT_ONSET_ENERGY,
                     .observed_us=observed,.token=token});
@@ -1276,9 +1275,12 @@ static bool fetch_frame(bot_audio_t *a)
         a->afe_speech_epoch = epoch;
     }
     if (!vad_allowed) return true;
-    bool next_speech = bot_audio_speech_frame(result->vad_state == VAD_SPEECH,
-        now <= a->onset.qualified_until_us, require_onset_energy, a->afe_speech,
-        a->onset.quiet_tail);
+    bool next_speech = bot_audio_endpoint(&a->onset, result->vad_state == VAD_SPEECH,
+        require_onset_energy, a->afe_speech, now);
+    if (!next_speech && a->afe_speech)
+        ESP_LOGI(TAG, "voice_end turn=%lu reason=%s samples=%llu",
+            (unsigned long)token.turn_id, result->vad_state == VAD_SPEECH ? "tail" : "afe",
+            (unsigned long long)a->capture_sequence * a->capture_samples);
     if (next_speech != a->afe_speech) {
         a->afe_speech = next_speech;
         if (next_speech) a->afe_speech_token = token;

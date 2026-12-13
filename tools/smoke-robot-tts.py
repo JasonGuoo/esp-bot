@@ -23,6 +23,7 @@ worker = root / "server/bot-server/local-models/worker.py"
 texts = ["我在呢。我们慢慢来，我陪你一起想办法。",
          "现在是下午三点半，十分钟后提醒你喝水。Apple 是苹果。"]
 requests = [{"id": str(i), "op": "tts", "payload": {"text": text}} for i, text in enumerate(texts)]
+requests[1]["payload"]["pcm_stream"] = True
 requests.append({"id": "health", "op": "health", "payload": {}})
 started = time.monotonic()
 with (args.output / "worker.log").open("wb") as log:
@@ -38,7 +39,14 @@ with (args.output / "worker.log").open("wb") as log:
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
-rows = [json.loads(line) for line in stdout.splitlines()]
+rows, prefix = [], bytearray()
+for line in stdout.splitlines():
+    item = json.loads(line)
+    if "pcm" in item:
+        assert len(rows) == 1 and item["id"] == "1" and item["offset"] == len(prefix)
+        prefix.extend(base64.b64decode(item["pcm"], validate=True))
+    else:
+        rows.append(item)
 assert len(rows) == len(requests)
 evidence = []
 for index, row in enumerate(rows[:-1]):
@@ -49,7 +57,12 @@ for index, row in enumerate(rows[:-1]):
     with wave.open(io.BytesIO(wav), "rb") as stream:
         assert (stream.getframerate(), stream.getnchannels(), stream.getsampwidth()) == (16000, 1, 2)
         assert 1600 < stream.getnframes() < 16000 * 35
-        assert any(stream.readframes(stream.getnframes()))
+        pcm = stream.readframes(stream.getnframes())
+        assert any(pcm)
+        if index == 1:
+            assert result["streaming"] and prefix == pcm and len(prefix) > 7680
+        else:
+            assert not result["streaming"]
     (args.output / f"robot-{index+1}.wav").write_bytes(wav)
     evidence.append({"text": texts[index], **result})
 health = rows[-1]["result"]["models"]["tts"]

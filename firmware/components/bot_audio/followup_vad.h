@@ -81,6 +81,8 @@ typedef struct {
     int64_t raw_until_us;
     bot_tail_window_t tail;
     bool quiet_tail;
+    unsigned sustained_samples;
+    int64_t soft_until_us, pending_end_us, resume_until_us;
 } bot_onset_energy_t;
 
 static inline void bot_audio_observe_loud_block(bot_onset_energy_t *state,
@@ -104,4 +106,35 @@ static inline bool bot_audio_speech_frame(bool vad_speech, bool onset_energy,
 {
     if (!vad_speech || !require_onset_energy) return vad_speech;
     return already_speaking ? !quiet_tail : onset_energy;
+}
+
+/* Keep the authorized PCM path open during a tentative endpoint. A soft
+ * onset needs sustained raw signal AND speech from the delayed AFE. A
+ * single impulse can neither re-arm capture nor extend a pending pause. */
+static inline void bot_audio_observe_input(bot_onset_energy_t *s, bot_pcm_level_t level,
+                                          bool speaking, int64_t now, size_t samples)
+{
+    s->quiet_tail = bot_audio_tail_quiet(&s->tail, speaking, level, samples);
+    if (level == BOT_PCM_LOUD) bot_audio_observe_loud_block(s, now, samples);
+    if (level == BOT_PCM_QUIET) s->sustained_samples = 0;
+    else if (s->sustained_samples < 1920) s->sustained_samples += samples;
+    if (s->sustained_samples >= 1920) s->soft_until_us = now + 320000;
+    if (s->sustained_samples >= 800) s->resume_until_us = now + 160000;
+}
+
+static inline bool bot_audio_endpoint(bot_onset_energy_t *s, bool vad, bool gate,
+                                      bool speaking, int64_t now)
+{
+    bool onset = now <= s->qualified_until_us || now <= s->soft_until_us;
+    bool voice = bot_audio_speech_frame(vad, onset, gate, speaking, s->quiet_tail);
+    if (!gate || !speaking || voice) {
+        s->pending_end_us = 0;
+        return voice;
+    }
+    if (!s->pending_end_us) s->pending_end_us = now;
+    int64_t age = now - s->pending_end_us;
+    if (age < 320000 || (age < 520000 && now <= s->resume_until_us)) return true;
+    s->pending_end_us = 0;
+    s->qualified_until_us = s->soft_until_us = 0;
+    return false;
 }

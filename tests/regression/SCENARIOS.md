@@ -21,7 +21,7 @@
 
 | ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
 | --- | --- | --- | --- |
-| VOI-01 / protocol | 请告诉我……树叶为什么是绿色的，停顿后继续；原始起音先于延迟的 VAD，噪声不能无限拖延提交。800 ms 起音缓存回放时发送线程暂停 2.2 秒 | 续说使暂停候选失效。队列容纳起音和一次短暂停发，判停后网络恢复不重等 200 ms。溢出、在途回调或采集版本变动不能提交残句。缺第 320 帧时超时释放，下一轮等到迟到尾帧才接收 | automated |
+| VOI-01 / protocol | 请告诉我……树叶为什么是绿色的，停顿后继续；原始起音先于延迟的 VAD，噪声不能无限拖延提交。800 ms 起音缓存回放时发送线程暂停 2.2 秒 | 续说使暂停候选失效。队列容纳起音和一次阻塞，零进展 2200 ms、已发 105/377 字节可续写至 5200 ms，停止优先，判停后网络恢复不重等 200 ms。溢出、在途回调或采集版本变动不能提交残句。缺第 320 帧时超时释放，下一轮等到迟到尾帧才接收 | automated |
 | VOI-02 / protocol | 重复 commit、少帧、多帧、错误 stream、排空前断线 | 严格核对声明帧和本轮；重复提交不延长期限，断线结算 pending | automated |
 | VOI-03 / macOS/firmware | 两次没有听清；再发生其他故障或有效提问 | 空输入只自动重试一次；提示可见且有界，其他路径重置计数 | automated |
 | VOI-04 / macOS | 声纹很慢；后台 TTS 正忙；用户问普通问题 | ASR 独立前进；后台 TTS 让出前台首句通道，普通回答不等待身份 | automated |
@@ -31,7 +31,7 @@
 | VOI-08 / macOS | steer 通知早于 ACK；拒绝、超时、旧通知迟到 | 交接一次，失败回到新轮；旧屏障不会吞掉新轮，也不漏出失败输出 | automated |
 | VOI-09 / protocol | 思考、准备故障提示或已播放时点停止；很晚才完成旧工作 | 当前控制立即收回许可，迟到准备不重新发声；清理只撤旧租约 | automated |
 | VOI-10 / protocol | 音频与显示回执交换到达次序、重复或属于上一轮 | 必要真实回执齐备才追问；长于八秒的合法段仍能完成 | automated |
-| VOI-11 / macOS | 小呆晚安啦；讲个晚安故事；先别说再见；谢谢继续讲 | 纯道别播完安静；故事、否定和继续请求保持会话 | automated |
+| VOI-11 / macOS | 小呆晚安啦；讲个晚安故事；先别说再见；谢谢继续讲；问纸飞机总往左转怎么办时模型误调告别 | 纯道别播完安静；故事、否定和继续请求保持会话；模型误关须拒绝并继续原轮 | automated |
 | VOI-12 / macOS | 本轮音频关闭或失败；中文字幕到长度边界 | 明确无声音状态；UTF-8 不截坏，故障不伪装成用户已听见 | automated |
 
 ## 模型路由与资源边界
@@ -293,6 +293,14 @@
 | --- | --- | --- | --- |
 | BOT-136 / macOS | 关归档后在同一次唤醒中改口、接续小呆自己的话，再结束并重新唤醒 | 只带入本次有回执的片段，旧作用域、失效来源和未送达的内容不得补入。首句不规定字数或玩笑次数。空闲预热不挡新请求，也不能覆盖当前对话。文字转述不算亲耳听见。 | automated |
 
+## 收音到正文首写
+
+| ID / 责任 | 操作与情境 | 可观察预期 | 验证层 |
+| --- | --- | --- | --- |
+| VOICE-01 / protocol | 轻声起音、停顿后轻声接着说、夹杂键盘声 | 有效续说留在同轮，孤立脉冲不重开，安静后有界提交。持续非人声可由同轮 Mac 端点建议收尾，过期或缺帧不得提交 | automated |
+| VOICE-02 / protocol | 首个中文分句和后续多段增量播放，末帧不齐、双路取消、旧设备 | 未结束不能误报播完，断流拒绝成功，旧协议整句播放 | automated |
+| VOICE-03 / protocol | 上一版实板漏尾、只有应声、正文超时 | 缺少收音就绪、文本不符或超限均不得通过 | automated |
+
 ## 精确执行映射
 
 以下名称必须实际执行成功；用例被删除、改名、跳过或零匹配都会阻止自动场景通过。TLA 模型是额外证据，不能代替实现回归。
@@ -316,7 +324,7 @@
 - **VOI-08**：`core:steer_notification_is_buffered_before_ack`；`core:steer_rejected_after_early_output_does_not_leak_into_the_fresh_turn`；`core:an_older_steer_notification_cannot_clear_the_newer_pending`；`tla:macos/SteerHandoff`
 - **VOI-09**：`server:brain::gateway::tests::a_turn_cancel_retires_an_inflight_failure_prep`；`server:brain::gateway::tests::delayed_cleanup_revokes_only_the_retired_lease`；`firmware:bot_runtime/test_runtime_near_face`；`tla:macos/CancellationCleanup`；`tla:protocol/TurnPlayback`
 - **VOI-10**：`server:brain::gateway::segments::tests::late_or_duplicate_receipts_cannot_advance_the_live_segment`；`server:brain::gateway::segments::tests::a_segment_longer_than_eight_seconds_still_completes`；`server:brain::gateway::tests::playback_receipts_distinguish_device_counts_from_transmitted_and_planned_audio`；`tla:protocol/TurnPlayback`
-- **VOI-11**：`server:brain::flow::tests::closing_intents_are_short_goodbyes_only`；`server:brain::flow::tests::mentioning_goodnight_keeps_the_conversation_open`；`server:brain::flow::tests::short_utterances_agree_with_the_conversation_close_twin`；`tla:macos/ConversationClose`
+- **VOI-11**：`server:brain::flow::tests::closing_intents_are_short_goodbyes_only`；`server:brain::flow::tests::mentioning_goodnight_keeps_the_conversation_open`；`server:brain::flow::tests::short_utterances_agree_with_the_conversation_close_twin`；`server:brain::luna_tools::tests::stale_goodbye_proposal_cannot_close_a_new_question`；`tla:macos/ConversationClose`
 - **VOI-12**：`server:brain::gateway::tests::silent_output_is_explicit_and_caption_respects_utf8_boundary`；`server:brain::voice_lines::tests::failures_map_to_in_character_lines_or_stay_captions`
 - **ENG-01**：`core:dual_slow_codex_lets_http_win_and_interrupts_codex`；`core:child_crash_falls_back_to_http_and_marks_codex_unhealthy`；`core:luna_outage_switches_to_http_and_probe_switches_back`
 - **ENG-02**：`server:brain::fast_core::tests::a_busy_luna_lane_has_a_deadline_and_semantic_admission_is_bounded`；`tla:macos/LunaAdmission`
@@ -438,3 +446,6 @@
 - **BOT-134**：`server:brain::gateway::tests::responsive_stop_during_locked_delivery`；`server:brain::gateway::tests::responsive_stop_during_expansion`；`server:brain::gateway::tests::responsive_stop_during_segment_commit`；`tla:macos/ResponsiveDelivery`
 - **BOT-135**：`server:brain::gateway::tests::simulator::responsive_two_jobs`；`server:harness::tests::responsive_foreground_slot`；`tla:macos/ResponsiveDelivery`
 - **BOT-136**：`server:brain::gateway::tests::simulator::dialogue::live_context_survives_followup_but_not_close`；`server:brain::live_dialogue::tests::confirmed_prefix_only_and_scope_boundaries`；`server:brain::live_dialogue::tests::bounded_newest_contiguous_dialogue`；`server:brain::fast_core::tests::spoken_opening_reaches_fresh_and_continuing_turns`；`server:brain::persona::tests::compiled_in_prompts_are_the_reviewed_tone_version`；`server:brain::fast_core::tests::live_receipts_are_incremental_only_on_the_same_thread`；`server:brain::gateway::tests::simulator::dialogue::receipt_ignores_progress_tasks_stale_tokens_and_captions_on_audio_path`；`core:idle_primer_never_blocks_or_overwrites_the_next_user`；`core:idle_primer_is_reused_only_when_ready_and_successful`；`server:brain::persona::input_tests::successful_asr_means_heard_but_text_and_failed_asr_do_not`；`server:brain::luna_tools::tests::native_tool_receipts_are_retained_across_successive_turns`；`tla:macos/LiveDialogue`
+- **VOICE-01**：`firmware:bot_audio/test_followup_vad`；`server:brain::orchestration::weak_input_must_contain_voice`；`server:brain::media::endpoint_requires_speech_and_uninterrupted_quiet`；`server:brain::media::long_noise_after_real_voice_has_a_bounded_endpoint`；`firmware:brain_link/test_turn_handoff`；`tla:protocol/VoicePipeline`
+- **VOICE-02**：`server:brain::voice_pipe::tests::bounded_ordered_audio`；`python:test_qwen_robot.RobotTests.test_incremental_effect`；`server:brain::gateway::segments::tests::incremental_first_sentence_reaches_device_before_eof`；`server:brain::worker::tests::cancelled_jsonl_prefix_does_not_poison_next_request`；`core:splitter::tests::spoken_opening_is_opt_in_and_independent_of_delta_boundaries`；`server:brain::fast_core::tests::third_segment_streams_before_eof_without_using_last_slot`；`tla:protocol/VoicePipeline`
+- **VOICE-03**：`python:test_board_probe.BoardProbeTests.test_voice_contract`；`python:test_board_probe.BoardProbeTests.test_old_truncated_turn_cannot_pass_from_database`；`python:test_interrupt_probe.InterruptProbeTests.test_ack_only_cannot_pass_as_answer`；`python:test_board_probe.BoardProbeTests.test_slow_second_segment_and_ack_gap`；`python:test_board_probe.BoardProbeTests.test_complete_bytes_can_still_stall_on_the_board`；`server:brain::gateway::tests::pcm_recovers_late_ticks_without_unbounded_catchup`；`tla:protocol/VoicePipeline`；`tla:protocol/PlaybackDisconnect`

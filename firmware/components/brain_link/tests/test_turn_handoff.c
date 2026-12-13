@@ -11,7 +11,7 @@ int main(void)
     /* Replay up to four authorized 10 ms frames per capture. The first
      * send stalls for its entire budget. No network service in this trace. */
     unsigned buffered=80, queued=0;
-    for (unsigned ms=0;ms<BRAIN_PCM_WRITE_MS;ms+=10) {
+    for (unsigned ms=0;ms<BRAIN_PCM_PARTIAL_MS;ms+=10) {
         unsigned replay=buffered<4?buffered:4;
         buffered-=replay;
         queued+=replay;
@@ -20,7 +20,15 @@ int main(void)
         if (ms==240) assert(queued>96); /* previous queue already full */
         if (ms==1800) assert(queued>256);
     }
-    assert(!buffered && queued==300);
+    assert(!buffered && queued==600);
+    /* S31 wrote 105 of 377 bytes, then EAGAIN for 43 polls. No restart,
+     * no renewed budget for each additional byte, and Stop remains live. */
+    assert(brain_pcm_remaining_us(0,2200000)==0);
+    assert(brain_pcm_remaining_us(105,2200000)==3000000);
+    assert(brain_pcm_poll_us(true,brain_pcm_remaining_us(105,2200000))==50000);
+    assert(brain_pcm_poll_us(false,brain_pcm_remaining_us(105,2200000))==0);
+    assert(brain_pcm_remaining_us(376,5199999)==1);
+    assert(brain_pcm_remaining_us(376,5200000)==0);
     const int64_t budget=BRAIN_PCM_WRITE_MS*1000;
     assert(brain_pcm_poll_us(true,budget-1500000)==50000);
     assert(brain_pcm_poll_us(false,budget-1500000)==0);
@@ -70,5 +78,17 @@ int main(void)
     assert(!pending); /* old playback failure cannot poison the current lease */
     assert(brain_handoff_needs_cancel(false,true,pending));
     assert(brain_handoff_needs_cancel(true,false,pending));
+    assert(brain_pcm_frame_fits(true,640,3840000,2));
+    assert(!brain_pcm_frame_fits(false,640,3840000,2));
+    assert(!brain_pcm_frame_fits(true,642,3840000,640));
+    assert(!brain_pcm_complete(true,0,3840000,0));
+    assert(!brain_pcm_complete(true,642,3840000,1));
+    assert(brain_pcm_complete(true,642,3840000,2));
+    assert(!brain_pcm_complete(false,642,3840000,2));
+    assert(brain_endpoint_fresh(true,200,196,79000));
+    assert(!brain_endpoint_fresh(true,200,195,1000));
+    assert(!brain_endpoint_fresh(true,200,200,80000));
+    assert(!brain_endpoint_fresh(true,200,201,1000));
+    assert(!brain_endpoint_fresh(false,200,200,1000));
     return 0;
 }

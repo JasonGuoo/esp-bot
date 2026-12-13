@@ -17,7 +17,42 @@ impl Drop for CandidateAsr {
     fn drop(&mut self) { self.0.abort(); }
 }
 
+/// Per authorized stream, independent of the AFE's amplified room-noise
+/// decision. No decisions on wall-clock or missing packets. Earshot 1.2.2
+/// consumes exactly 256 samples at 16 kHz and keeps recurrent state.
+struct Endpoint {
+    detector: Box<earshot::Detector>,
+    processed: usize,
+    voiced: usize,
+    quiet: usize,
+    armed: bool,
+}
+
+impl Endpoint {
+    fn new() -> Self {
+        Self { detector:earshot::Detector::default_boxed(),processed:0,voiced:0,quiet:0,armed:false }
+    }
+
+    fn observe(&mut self, score:f32) -> bool {
+        if !(0.0..=1.0).contains(&score) || score >= 0.35 {
+            self.quiet=0;
+            if score>=0.65 && score<=1.0 {
+                self.voiced+=1;
+                if self.voiced>=12 {self.armed=true;}
+            } else {self.voiced=0;}
+            return false;
+        }
+        self.voiced=0;
+        if !self.armed {return false;}
+        self.quiet+=1;
+        // 1.12 s after a real speech run. Repeat only while non-voice
+        // continues so the board can ignore an old or backlogged frontier.
+        self.quiet>=70 && (self.quiet-70)%10==0
+    }
+}
+
 pub struct AudioInput {
+    endpoint: Option<Endpoint>,
     pub stream_id: u32,
     pub sequence: u32,
     pub last_capture_ms: u64,
@@ -30,7 +65,7 @@ pub struct AudioInput {
 
 impl AudioInput {
     pub fn new(stream_id: u32) -> Self {
-        Self { stream_id, sequence:0, last_capture_ms:0, pcm:Vec::new(), started:std::time::Instant::now(),pause_at:None,attempted:false,candidate:None }
+        Self { endpoint:None,stream_id, sequence:0, last_capture_ms:0, pcm:Vec::new(), started:std::time::Instant::now(),pause_at:None,attempted:false,candidate:None }
     }
 
     /// The pause arrives on WSS, potentially before its last PCM frame on TCP.
@@ -68,6 +103,23 @@ impl AudioInput {
             self.pause_at=None;
         }
         Ok(())
+    }
+
+    pub(super) fn endpoint_hint(&mut self) -> bool {
+        if self.pause_at.is_some() {return false;}
+        let detector=self.endpoint.get_or_insert_with(Endpoint::new);
+        let mut frame=[0i16;256];
+        let mut hint=false;
+        while self.pcm.len()-detector.processed>=512 {
+            let start=detector.processed;
+            for (sample,bytes) in frame.iter_mut().zip(self.pcm[start..start+512].chunks_exact(2)) {
+                *sample=i16::from_le_bytes([bytes[0],bytes[1]]);
+            }
+            detector.processed+=512;
+            let score=detector.detector.predict_i16(&frame);
+            hint=detector.observe(score);
+        }
+        hint
     }
 
     pub fn wav_base64(self) -> Result<String, String> {
@@ -155,4 +207,37 @@ mod tests {
         assert_eq!(capture.pause_at,None);
         assert_eq!(capture.pcm.len(),2880);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn endpoint_requires_speech_and_uninterrupted_quiet() {
+    let mut e=Endpoint::new();
+    for _ in 0..500 {assert!(!e.observe(0.01));}
+    for _ in 0..20 {assert!(!e.observe(0.9));}
+    for _ in 0..60 {assert!(!e.observe(0.1));}
+    assert!(!e.observe(0.4)); // possible soft resumption
+    for _ in 0..69 {assert!(!e.observe(0.01));}
+    assert!(e.observe(0.01));
+    assert!(!e.observe(0.8));
+    assert!(!e.observe(0.01));
+}
+
+#[cfg(all(test,target_os="macos"))]
+#[test]
+fn long_noise_after_real_voice_has_a_bounded_endpoint(){
+    let pcm=super::gateway::interruption::tests::say();
+    let mut input=AudioInput::new(1);
+    let mut data=pcm;
+    let mut seed=42u32;
+    for _ in 0..16000*4 {
+        seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        data.extend(((seed>>23) as i16-256).to_le_bytes());
+    }
+    let mut first=None;
+    for (seq,block) in data.chunks_exact(320).enumerate(){
+        input.push(&output_frame(1,seq as u32,block)).unwrap();
+        if input.endpoint_hint(){first=Some(seq);break;}
+    }
+    assert!(matches!(first,Some(130..=350)), "observed {first:?}");
 }

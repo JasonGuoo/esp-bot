@@ -36,7 +36,12 @@ StaleOrDuplicate == UNCHANGED vars
 \* stutter. After the lead, normal paced frames are also abstracted away.
 Prime == /\ lease /\ ready /\ ~closed /\ phase="Prepared"
          /\ primed < LeadFrames /\ primed'=primed+1 /\ UNCHANGED vars
+\* A scheduling delay consumes at most one queue of credit. Refill uses
+\* the same one-frame, interruptible Prime and cannot bypass a full queue.
+Drain == /\ lease /\ ready /\ ~closed /\ phase="Prepared"
+         /\ primed > 0 /\ primed' \in 0..(primed-1) /\ UNCHANGED vars
 Next == \/ Prime
+        \/ Drain
         \/ (NewTurn /\ primed'=0)
         \/ ((Ready \/ QueueLast \/ WriteEnd \/ Close \/ Detect \/ Terminal \/ Stop \/ StaleOrDuplicate)
             /\ UNCHANGED primed)

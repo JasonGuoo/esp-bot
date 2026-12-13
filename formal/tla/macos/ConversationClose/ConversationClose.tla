@@ -1,6 +1,6 @@
 --------------------------- MODULE ConversationClose ---------------------------
 EXTENDS Naturals, Sequences
-CONSTANT MaxWords
+CONSTANTS MaxWords, TrustProposal
 ASSUME MaxWords \in Nat \ {0}
 VARIABLES words, scan, sawFarewell, sawOther, phase, marked, timer, drained
 vars == <<words, scan, sawFarewell, sawOther, phase, marked, timer, drained>>
@@ -29,7 +29,11 @@ Resolve == /\ phase = "Answer" /\ drained /\ (~marked \/ timer)
            /\ phase' = IF marked THEN "Quiet" ELSE "Open"
            /\ UNCHANGED <<words, scan, sawFarewell, sawOther, marked, timer, drained>>
 
-Next == Read \/ Plan \/ Tick \/ Drain \/ Resolve \/ (phase \in {"Open","Quiet"} /\ UNCHANGED vars)
+\* A valid device token and a model proposal still need current words.
+Proposal == /\ phase = "Classifying" /\ scan > Len(words)
+            /\ phase' = "Answer" /\ marked' = (TrustProposal \/ (sawFarewell /\ ~sawOther))
+            /\ UNCHANGED <<words, scan, sawFarewell, sawOther, timer, drained>>
+Next == Read \/ Proposal \/ Plan \/ Tick \/ Drain \/ Resolve \/ (phase \in {"Open","Quiet"} /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars /\ WF_vars(Read) /\ WF_vars(Plan) /\ WF_vars(Tick)
              /\ WF_vars(Drain) /\ WF_vars(Resolve)
 

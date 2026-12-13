@@ -1,0 +1,38 @@
+[
+  {
+    "id": "name",
+    "voice": "Tingting",
+    "rate": 175,
+    "question": "小蜗牛今天在船上当船长，你想给它起个什么名字？",
+    "gap": 0.35,
+    "after_reply": 0.15,
+    "ends_session": false
+  },
+  {
+    "id": "change",
+    "voice": "Tingting",
+    "rate": 175,
+    "question": "现在它改当厨师了，给它想一道拿手菜吧。",
+    "gap": 0.35,
+    "after_reply": 0.15,
+    "ends_session": false
+  },
+  {
+    "id": "recall",
+    "voice": "Tingting",
+    "rate": 175,
+    "question": "刚才你给它取的名字是什么？",
+    "gap": 0.35,
+    "after_reply": 0.15,
+    "ends_session": false
+  },
+  {
+    "id": "end",
+    "voice": "Tingting",
+    "rate": 175,
+    "question": "今天就聊到这里，拜拜。",
+    "gap": 0.35,
+    "after_reply": 0.15,
+    "ends_session": true
+  }
+]

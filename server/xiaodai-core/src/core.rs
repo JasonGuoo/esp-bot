@@ -342,13 +342,13 @@ impl Core {
     /// `steer` hands the running turn to the new `Turn` (the old one ends `Cancelled` with
     /// `timings.superseded`), `interrupt` stops it and starts a new turn on the same thread.
     pub fn respond_messages(&self, messages: Vec<Message>, cancel: CancellationToken) -> Turn {
-        self.start_messages(messages, cancel, true)
+        self.start_messages(messages, cancel, true, false)
     }
 
     /// Start a distinct question on the conversation thread, including while a previous
     /// cancelled turn is winding down. Only explicit follow-ups should steer its output.
     pub fn respond_fresh(&self, messages: Vec<Message>, cancel: CancellationToken) -> Turn {
-        self.start_messages(messages, cancel, false)
+        self.start_messages(messages, cancel, false, false)
     }
 
     /// Answer with the configured stateless routes while the conversation thread
@@ -360,10 +360,15 @@ impl Core {
         let mut config=(*self.config).clone();
         config.mode=EngineMode::HttpOnly;
         core.config=Arc::new(config);
-        Some(core.start_messages(messages,cancel,false))
+        Some(core.start_messages(messages,cancel,false,false))
     }
 
-    fn start_messages(&self, messages: Vec<Message>, cancel: CancellationToken, allow_steer: bool) -> Turn {
+    /// Only the negotiated live speech path accepts an opening clause.
+    pub fn respond_spoken(&self, messages: Vec<Message>, cancel: CancellationToken, allow_steer: bool) -> Turn {
+        self.start_messages(messages, cancel, allow_steer, true)
+    }
+
+    fn start_messages(&self, messages: Vec<Message>, cancel: CancellationToken, allow_steer: bool, spoken: bool) -> Turn {
         let (tx, rx) = mpsc::unbounded_channel();
         let token = cancel.child_token();
         let guard = token.clone().drop_guard();
@@ -386,7 +391,7 @@ impl Core {
         let (core,worker_cancel)=(self.clone(),token.clone());
         tokio::spawn(async move {
             let _slot=slot;
-            drive(core,messages,worker_cancel,tx,allow_steer).await;
+            drive(core,messages,worker_cancel,tx,allow_steer,spoken).await;
         });
         Turn { rx, cancel: token, _guard: guard }
     }
@@ -482,7 +487,7 @@ fn plan(core: &Core, degraded: bool) -> (Vec<Cand>, Vec<Stage>) {
     (cands, stages)
 }
 
-async fn drive(core: Core, messages: Vec<Message>, cancel: CancellationToken, out: mpsc::UnboundedSender<Event>, allow_steer: bool) {
+async fn drive(core: Core, messages: Vec<Message>, cancel: CancellationToken, out: mpsc::UnboundedSender<Event>, allow_steer: bool, spoken: bool) {
     let start = Instant::now();
     let ms = || start.elapsed().as_millis() as u64;
     let cfg = core.config.clone();
@@ -533,6 +538,7 @@ async fn drive(core: Core, messages: Vec<Message>, cancel: CancellationToken, ou
     let mut nets: Vec<Option<String>> = vec![None; cands.len()];
     let mut winner: Option<usize> = None;
     let mut splitter = SentenceSplitter::new(cfg.max_sentence_chars);
+    if spoken { splitter.enable_opening_clause(); }
     let mut full = String::new();
     let mut sentences = 0usize;
     let req_timeout = Duration::from_millis(cfg.request_timeout_ms);

@@ -90,6 +90,10 @@ impl Probe {
 
 // 16 kHz mono, one detector per probe. Do not accumulate unrelated key clicks.
 fn sustained_voice(pcm: &[u8]) -> bool {
+    speech_run(pcm, 15)
+}
+
+pub(in crate::brain) fn speech_run(pcm: &[u8], minimum: usize) -> bool {
     let mut vad = earshot::Detector::default_boxed();
     let mut frame = [0i16; 256];
     let mut run = 0;
@@ -99,7 +103,7 @@ fn sustained_voice(pcm: &[u8]) -> bool {
         }
         if vad.predict_i16(&frame) > 0.65 {
             run += 1;
-            if run >= 15 {
+            if run >= minimum {
                 return true;
             }
         } else {
@@ -128,7 +132,9 @@ fn sentence(text: &str, spoken: &str) -> bool {
     ) {
         return true;
     }
-    if meaningful.chars().count() < 4
+    // ASR can punctuate a cut-off subject or an unfinished request.
+    if matches!(meaningful, "我想" | "我想问" | "我想问一" | "我有个" | "能不能帮我")
+        || meaningful.chars().count() < 4
         || meaningful
             .chars()
             .all(|c| Some(c) == meaningful.chars().next())
@@ -154,11 +160,12 @@ fn sentence(text: &str, spoken: &str) -> bool {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::brain) mod tests {
     use super::*;
 
     fn playing() -> Playback {
         Playback {
+            stream:None,
             token: RuntimeToken {
                 epoch: 7,
                 session_id: 21,
@@ -212,6 +219,8 @@ pub(super) mod tests {
             "啊",
             "等",
             "我想问一",
+            "我想问一。",
+            "能不能帮我。",
             "小企鹅沿着冰面",
             "冰面找帽子！",
         ] {
@@ -259,7 +268,7 @@ pub(super) mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    pub(in crate::brain::gateway) fn say() -> Vec<u8> {
+    pub(in crate::brain) fn say() -> Vec<u8> {
         let dir = std::env::temp_dir().join(format!("speech-check-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let wav = dir.join("input.wav");

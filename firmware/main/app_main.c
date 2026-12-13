@@ -1012,7 +1012,7 @@ static void reconcile(app_t *app, uint32_t now_ms) {
             const char *status=s->reading_notice;
             if (s->token.session_id && !same_runtime_token(s->reading_token,s->token)) {
                 status=caption;
-                if (!*status && s->conversation==BOT_CONVERSATION_LISTENING) status="我在听";
+                if (!*status && s->conversation==BOT_CONVERSATION_LISTENING) status=s->capture_ready && s->transport_ready ? "我在听" : "正在准备收音";
                 if (!*status && s->conversation==BOT_CONVERSATION_THINKING) status="正在处理";
             }
             face_set_result_status(app->face,status,s->image_notice);
